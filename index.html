@@ -28,7 +28,7 @@
    ============================================================ */
 
 // ---------- Tweakable settings ----------
-const UP_CLIMBS = true;   // true: drag finger UP = fly up. false: real-yoke style (pull DOWN/back = fly up)
+const UP_CLIMBS = false;   // true: drag finger UP = fly up. false: real-yoke style (pull DOWN/back = fly up)
 // Each aircraft: top speed, lift-off speed, stall speed, turn rate, how fast the gas responds
 const VEHICLES = {
   prop: {vmax:55, takeoff:20, stall:16, turn:1.1,  accel:0.32},
@@ -144,6 +144,10 @@ const SFX = {
   tick(){ tone('square',1100,1100,0.025,0.03); },
   twinkle(){ tone('sine',1600,2600,0.12,0.07); },
   sad(){ tone('triangle',500,380,0.18,0.1); },
+  gear_up(){ tone('sawtooth',420,180,0.45,0.05); tone('sine',110,70,0.12,0.3,0.45); },
+  gear_down(){ tone('sawtooth',180,420,0.45,0.05); tone('sine',130,70,0.14,0.35,0.45); noise(0.08,0.2,900,500,2,0.45); },
+  nope(){ tone('square',300,260,0.08,0.05); tone('square',300,260,0.08,0.05,0.12); },
+  beep(){ tone('square',1000,1000,0.08,0.06); tone('square',1000,1000,0.08,0.06,0.14); },
   pick_prop(){ for (let k=0;k<4;k++) tone('square',120,90,0.06,0.07,k*0.08); },
   pick_jet(){ noise(0.7,0.3,400,3200,1.2); tone('sawtooth',180,520,0.5,0.04); },
   pick_heli(){ for (let k=0;k<5;k++) noise(0.07,0.35,320,200,1.5,k*0.11); }
@@ -172,11 +176,13 @@ function updEngine(){
 
 // ---------- Player plane ----------
 const START = {x:0, z:-235};
-const P = {x:0,y:0,z:0,yaw:0,pitch:0,roll:0,v:0,vy:0,onGround:true,throttle:0,kind:save.kind};
+const P = {x:0,y:0,z:0,yaw:0,pitch:0,roll:0,v:0,vy:0,onGround:true,throttle:0,kind:save.kind,gear:true};
+let gearAnim = 1, gearShake = 0, gearWarnT = 0;
 const V = () => VEHICLES[P.kind];
 let state = 'fly', crashT = 0, crashAt = null, fade = 0, resetT = 0, T = 0;
 function resetPlane(){
-  Object.assign(P,{x:START.x,y:0,z:START.z,yaw:0,pitch:0,roll:0,v:0,vy:0,onGround:true,throttle:0,kind:save.kind});
+  Object.assign(P,{x:START.x,y:0,z:START.z,yaw:0,pitch:0,roll:0,v:0,vy:0,onGround:true,throttle:0,kind:save.kind,gear:true});
+  gearAnim = 1;
   cam.yaw = 0; cam.pitch = -0.07; cam.roll = 0; placeCam(1);
   resetT = 0;
 }
@@ -245,8 +251,20 @@ function choose(kind){
   pickPop = 1; SFX['pick_'+kind]();
   P.throttle = 0; lastTick = 0;
 }
+// ---------- Landing gear button (planes only) ----------
+const gearOn = () => state==='fly' && P.kind !== 'heli';
+function gearGeom(){
+  const g = gasGeom(), r = clamp(Math.min(W,H)*0.075, 30, 50);
+  return {r, x: g.zone - r*1.25, y: g.top + r*0.4};
+}
+const gearWarn = () => gearOn() && !P.gear && !P.onGround && P.y < 45 && P.vy < 0;
+function toggleGear(){
+  if (P.onGround){ SFX.nope(); gearShake = 1; return; }
+  P.gear = !P.gear; P.gear ? SFX.gear_down() : SFX.gear_up();
+}
 cv.addEventListener('pointerdown', e => {
   e.preventDefault(); audioInit();
+  if (gearOn()){ const b = gearGeom(); if (Math.hypot(e.clientX-b.x, e.clientY-b.y) < b.r*1.2){ toggleGear(); return; } }
   if (pickShow > 0.5){
     for (const b of pickerGeom()) if (Math.hypot(e.clientX-b.x, e.clientY-b.y) < b.r*1.15){ choose(b.kind); return; }
   }
@@ -460,7 +478,7 @@ function updatePlane(dt){
   const sx = stick.x, sy = stick.y;
   if (P.kind === 'heli'){ updateHeli(dt, sx, sy); return; }
   const K = V();
-  const target = P.throttle * K.vmax;
+  const target = P.throttle * K.vmax * (P.gear ? 0.9 : 1);
   P.v += (target - P.v) * (P.onGround && P.throttle < 0.05 ? 0.6 : K.accel) * dt;
   P.v -= Math.sin(P.pitch) * 7 * dt;
   P.v = clamp(P.v, 0, K.vmax*1.25);
@@ -491,7 +509,7 @@ function updatePlane(dt){
     P.z += Math.cos(P.yaw)*Math.cos(P.pitch)*P.v*dt;
     P.y += vy*dt; P.vy = vy;
     if (P.y <= 0){
-      if (vy < -HARD_LANDING || Math.abs(P.roll) > 0.6) { P.y = 0; doCrash(); }
+      if (vy < -HARD_LANDING || Math.abs(P.roll) > 0.6 || gearAnim < 0.8) { P.y = 0; doCrash(); } // no wheels = belly landing
       else { P.y = 0; P.onGround = true; P.pitch = Math.max(0, P.pitch); P.roll *= 0.3; SFX.thump(); }
     }
   }
@@ -569,6 +587,9 @@ function update(dt){
   cam.cp = Math.cos(cam.pitch); cam.sp = Math.sin(cam.pitch);
   updateSky(dt); updateParts(dt);
   whiteout = Math.max(0, whiteout - dt*1.3);
+  gearAnim = clamp(gearAnim + (P.gear ? dt : -dt)*1.1, 0, 1);
+  gearShake = Math.max(0, gearShake - dt*3);
+  if (gearWarn()){ gearWarnT -= dt; if (gearWarnT <= 0){ SFX.beep(); gearWarnT = 0.7; } } else gearWarnT = 0;
   pickShow = clamp(pickShow + (pickerOn() ? dt*4 : -dt*5), 0, 1);
   pickPop = Math.max(0, pickPop - dt*3);
   flash = Math.max(0, flash - dt*1.5);
@@ -776,10 +797,12 @@ function drawPlayer(x, y, s){
   // propeller blur halo (behind)
   ctx.fillStyle = 'rgba(90,90,90,0.22)'; ctx.beginPath(); ctx.arc(0, 0.05, 1.55, 0, 7); ctx.fill();
   // wheels
-  if (P.y < 25){
+  if (gearAnim > 0.02){
+    ctx.save(); ctx.translate(0, 0.3); ctx.scale(1, gearAnim); ctx.translate(0, -0.3);
     ctx.strokeStyle = '#555'; ctx.lineWidth = 0.14;
     ctx.beginPath(); ctx.moveTo(-0.6, 0.3); ctx.lineTo(-1.15, 1.05); ctx.moveTo(0.6, 0.3); ctx.lineTo(1.15, 1.05); ctx.stroke();
     ctx.fillStyle = '#2b2b2b'; ctx.beginPath(); ctx.ellipse(-1.15, 1.1, 0.2, 0.3, 0, 0, 7); ctx.ellipse(1.15, 1.1, 0.2, 0.3, 0, 0, 7); ctx.fill();
+    ctx.restore();
   }
   // main wing
   ctx.fillStyle = dark; roundRect(-4.1, 0.02 + tilt*0.05, 8.2, 0.5, 0.25); ctx.fill();
@@ -803,10 +826,12 @@ function drawPlayer(x, y, s){
 }
 function drawJetBody(c, dark, light, tilt){
   // wheels
-  if (P.y < 25){
+  if (gearAnim > 0.02){
+    ctx.save(); ctx.translate(0, 0.3); ctx.scale(1, gearAnim); ctx.translate(0, -0.3);
     ctx.strokeStyle = '#555'; ctx.lineWidth = 0.14;
     ctx.beginPath(); ctx.moveTo(-0.9, 0.3); ctx.lineTo(-1.2, 1.0); ctx.moveTo(0.9, 0.3); ctx.lineTo(1.2, 1.0); ctx.stroke();
     ctx.fillStyle = '#2b2b2b'; ctx.beginPath(); ctx.ellipse(-1.2, 1.05, 0.18, 0.28, 0, 0, 7); ctx.ellipse(1.2, 1.05, 0.18, 0.28, 0, 0, 7); ctx.fill();
+    ctx.restore();
   }
   // swept wings, thin at the tips
   ctx.fillStyle = dark;
@@ -897,6 +922,24 @@ function drawIcon(kind, c){
     ctx.strokeStyle = '#3a3f48'; ctx.lineWidth = 0.07; ctx.beginPath(); ctx.moveTo(-0.75, -0.5); ctx.lineTo(1.0, -0.5); ctx.stroke();
     ctx.fillStyle = 'rgba(80,80,80,0.4)'; ctx.beginPath(); ctx.arc(-1.02, -0.02, 0.16, 0, 7); ctx.fill();
   }
+}
+function drawGear(){
+  if (!gearOn()) return;
+  const {r, x: bx, y} = gearGeom();
+  const x = bx + Math.sin(gearShake*25)*gearShake*r*0.2;
+  const warn = gearWarn(), blink = warn && (T*3 % 1) < 0.5;
+  ctx.fillStyle = 'rgba(0,0,0,0.2)'; ctx.beginPath(); ctx.arc(x, y + r*0.08, r, 0, 7); ctx.fill();
+  ctx.fillStyle = blink ? '#ff3b3b' : P.gear ? '#5ccf5c' : 'rgba(255,255,255,0.75)';
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+  if (warn){ ctx.strokeStyle = '#ff3b3b'; ctx.lineWidth = r*0.12; ctx.beginPath(); ctx.arc(x, y, r*(1.15 + (T*3 % 1)*0.3), 0, 7); ctx.stroke(); }
+  // little wing with a wheel hanging under it (wheel slides up when the gear is up)
+  const g = gearAnim, u = r/40;
+  ctx.fillStyle = '#ffffff'; roundRect(x - 26*u, y - 16*u, 52*u, 10*u, 5*u); ctx.fill();
+  ctx.strokeStyle = '#3a3f48'; ctx.lineWidth = 5*u; ctx.lineCap = 'round';
+  const wy = y - 6*u + g*22*u;
+  if (g > 0.05){ ctx.beginPath(); ctx.moveTo(x, y - 8*u); ctx.lineTo(x, wy); ctx.stroke(); }
+  ctx.fillStyle = '#2b2b2b'; ctx.beginPath(); ctx.arc(x, wy, 9*u, 0, 7); ctx.fill();
+  ctx.fillStyle = '#bfc6cf'; ctx.beginPath(); ctx.arc(x, wy, 3.5*u, 0, 7); ctx.fill();
 }
 function drawPicker(){
   if (pickShow <= 0) return;
@@ -1062,7 +1105,7 @@ function drawYoke(){
     ctx.fillStyle = 'rgba(255,255,255,0.55)'; ctx.beginPath(); ctx.arc(yokeTouch.x, yokeTouch.y, R*0.2, 0, 7); ctx.fill();
   }
   ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.beginPath(); ctx.arc(bx, by, R*1.05, 0, 7); ctx.fill();
-  ctx.save(); ctx.translate(bx, by - stick.y*R*0.3); ctx.rotate(stick.x*0.75);
+  ctx.save(); ctx.translate(bx, by - stick.y*(UP_CLIMBS ? 1 : -1)*R*0.3); ctx.rotate(stick.x*0.75); // yoke follows the finger
   ctx.lineCap = 'round';
   // column
   ctx.fillStyle = '#39414f'; ctx.fillRect(-R*0.08, 0, R*0.16, R*0.75);
@@ -1082,7 +1125,7 @@ function drawYoke(){
   // "pull up" hint once fast enough on the runway
   if (state==='fly' && P.onGround && stick.y < 0.15 && (P.kind==='heli' ? resetT > 1.2 : P.v > V().takeoff)){
     const b = Math.sin(T*6)*R*0.08, ay = by - R*1.25 - b;
-    const dir = UP_CLIMBS ? -1 : 1, ay2 = UP_CLIMBS ? ay : by + R*1.25 + b;
+    const dir = UP_CLIMBS ? -1 : 1, ay2 = ay; // arrow sits above the yoke, pointing the way to drag
     ctx.fillStyle = 'rgba(255,255,255,0.92)'; ctx.beginPath();
     ctx.moveTo(bx, ay2 + dir*R*0.3); ctx.lineTo(bx + R*0.3, ay2); ctx.lineTo(bx + R*0.12, ay2); ctx.lineTo(bx + R*0.12, ay2 - dir*R*0.3);
     ctx.lineTo(bx - R*0.12, ay2 - dir*R*0.3); ctx.lineTo(bx - R*0.12, ay2); ctx.lineTo(bx - R*0.3, ay2); ctx.closePath(); ctx.fill();
@@ -1128,7 +1171,7 @@ function render(){
   ctx.restore();
   if (whiteout > 0){ ctx.fillStyle = `rgba(255,255,255,${Math.min(0.85, whiteout)})`; ctx.fillRect(0,0,W,H); }
   if (flash > 0){ ctx.fillStyle = `rgba(255,240,170,${flash*0.45})`; ctx.fillRect(0,0,W,H); }
-  drawYoke(); drawGas(); drawPicker(); drawHUD(); drawParts();
+  drawYoke(); drawGas(); drawGear(); drawPicker(); drawHUD(); drawParts();
   if (fade > 0){ ctx.fillStyle = `rgba(255,255,255,${fade})`; ctx.fillRect(0,0,W,H); }
 }
 

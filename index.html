@@ -194,6 +194,42 @@ function lighting(){
 }
 const NIGHT_STARS = Array.from({length:170}, () => ({az: Math.random()*Math.PI*2, el: 0.09 + Math.pow(Math.random(),0.7)*1.2, r: rnd(0.6,1.8), tw: Math.random()*6}));
 let lights = [];
+// Sun/moon button: fast-forward to night (or morning) over ~3 seconds; the normal cycle continues after
+let daySkip = null, skyPop = 0;
+function skyBtnGeom(){ const g = gearGeom(); return {r: g.r*0.85, x: g.x - g.r*2.5, y: g.y}; }
+function toggleDayNight(){
+  const C = CYCLE, total = C.day + C.dusk + C.night + C.dawn;
+  const cur = daySkip ? daySkip.target : dayT;
+  const t = ((cur % total) + total) % total, base = cur - t;
+  const goNight = daySkip ? daySkip.toDay : LIGHT.night < 0.5;
+  let target;
+  if (goNight) target = t < C.day + C.dusk ? base + C.day + C.dusk : base + total + C.day + C.dusk;
+  else target = base + total;
+  daySkip = {target, rate: Math.max(1, (target - dayT)/3), toDay: !goNight};
+  skyPop = 1;
+  if (goNight) [784,659,523,392].forEach((f,i) => tone('sine', f, f, 0.35, 0.09, i*0.13));
+  else [392,523,659,784].forEach((f,i) => tone('triangle', f, f, 0.3, 0.11, i*0.11));
+}
+function drawSkyBtn(){
+  if (state !== 'fly') return;
+  const b = skyBtnGeom(), r = b.r*(1 + Math.sin(skyPop*Math.PI)*0.2);
+  const showSun = daySkip ? daySkip.toDay : LIGHT.night >= 0.5;  // what tapping will bring
+  ctx.fillStyle = 'rgba(0,0,0,0.2)'; ctx.beginPath(); ctx.arc(b.x, b.y + r*0.08, r, 0, 7); ctx.fill();
+  ctx.fillStyle = showSun ? '#8fd0ff' : '#243a7a'; ctx.beginPath(); ctx.arc(b.x, b.y, r, 0, 7); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = Math.max(2, r*0.07); ctx.stroke();
+  if (showSun){
+    ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(T*0.6);
+    ctx.strokeStyle = '#ffd23a'; ctx.lineWidth = r*0.11; ctx.lineCap = 'round';
+    for (let k=0;k<8;k++){ const a = k*Math.PI/4; ctx.beginPath(); ctx.moveTo(Math.cos(a)*r*0.5, Math.sin(a)*r*0.5); ctx.lineTo(Math.cos(a)*r*0.72, Math.sin(a)*r*0.72); ctx.stroke(); }
+    ctx.restore();
+    ctx.fillStyle = '#ffd23a'; ctx.beginPath(); ctx.arc(b.x, b.y, r*0.36, 0, 7); ctx.fill();
+  } else {
+    ctx.fillStyle = '#fbf0b0'; ctx.beginPath(); ctx.arc(b.x - r*0.06, b.y, r*0.5, 0, 7); ctx.fill();
+    ctx.fillStyle = '#243a7a'; ctx.beginPath(); ctx.arc(b.x + r*0.18, b.y - r*0.14, r*0.42, 0, 7); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    for (const [dx,dy,sr] of [[0.5,0.35,0.07],[0.3,0.6,0.05],[0.62,-0.05,0.05]]){ ctx.beginPath(); ctx.arc(b.x + dx*r, b.y + dy*r*0.6, sr*r, 0, 7); ctx.fill(); }
+  }
+}
 function addLight(lx, ly, r, c, a=1){ // remember a glowing spot (in the current drawing transform) to draw after dark
   if (LIGHT.night < 0.05) return;
   const m = ctx.getTransform(), p = m.transformPoint(new DOMPoint(lx, ly));
@@ -324,6 +360,7 @@ function toggleGear(){
 }
 cv.addEventListener('pointerdown', e => {
   e.preventDefault(); audioInit();
+  if (state==='fly'){ const b = skyBtnGeom(); if (Math.hypot(e.clientX-b.x, e.clientY-b.y) < b.r*1.2){ toggleDayNight(); return; } }
   if (gearOn()){ const b = gearGeom(); if (Math.hypot(e.clientX-b.x, e.clientY-b.y) < b.r*1.2){ toggleGear(); return; } }
   if (pickShow > 0.5){
     for (const b of pickerGeom()) if (Math.hypot(e.clientX-b.x, e.clientY-b.y) < b.r*1.15){ choose(b.kind); return; }
@@ -635,7 +672,10 @@ function updateParts(dt){
   parts = parts.filter(p => p.life < p.max);
 }
 function update(dt){
-  T += dt; dayT += dt;
+  T += dt;
+  if (daySkip){ dayT += daySkip.rate*dt; if (dayT >= daySkip.target){ dayT = daySkip.target; daySkip = null; } }
+  else dayT += dt;
+  skyPop = Math.max(0, skyPop - dt*3);
   if (state==='fly'){ updatePlane(dt); updCam(dt); }
   else if (state==='crash'){
     crashT += dt;
@@ -1267,7 +1307,7 @@ function render(){
   drawLights();
   if (whiteout > 0){ const wc = mix3([255,255,255], [150,165,210], LIGHT.night); ctx.fillStyle = `rgba(${wc[0]|0},${wc[1]|0},${wc[2]|0},${Math.min(0.85, whiteout)})`; ctx.fillRect(0,0,W,H); }
   if (flash > 0){ ctx.fillStyle = `rgba(255,240,170,${flash*0.45})`; ctx.fillRect(0,0,W,H); }
-  drawYoke(); drawGas(); drawGear(); drawPicker(); drawHUD(); drawParts();
+  drawYoke(); drawGas(); drawGear(); drawSkyBtn(); drawPicker(); drawHUD(); drawParts();
   if (fade > 0){ ctx.fillStyle = `rgba(255,255,255,${fade})`; ctx.fillRect(0,0,W,H); }
 }
 

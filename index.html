@@ -38,6 +38,8 @@ const VEHICLES = {
 const KINDS = ['prop','jet','heli'];
 const HARD_LANDING = 11;  // sink rate that counts as a crash (bigger = more forgiving)
 const STARS_PER_PAINT = 10;
+// Day/night cycle, in seconds of play: day -> sunset -> night -> sunrise -> day ...
+const CYCLE = {day: 240, dusk: 40, night: 150, dawn: 40};
 const PAINTS = ['#ff4d4d','#ffb400','#3fa9f5','#6fd14f','#b36bff','#ff7ac8','#ff8c1a','#f4f4f4'];
 
 // ---------- Canvas ----------
@@ -172,6 +174,64 @@ function updEngine(){
   eng.g.gain.setTargetAtTime(on ? gain : 0, t, 0.15);
   eng.nbp.frequency.setTargetAtTime(nf,t,0.12);
   eng.ng.gain.setTargetAtTime(on ? ng : 0, t, 0.15);
+}
+
+// ---------- Day & night ----------
+let dayT = 0;
+const TINT_DAY = [255,255,255], TINT_SET = [255,168,125], TINT_NIGHT = [88,104,168], TINT_RISE = [255,185,160];
+const mix3 = (a,b,t) => [lerp(a[0],b[0],t), lerp(a[1],b[1],t), lerp(a[2],b[2],t)];
+let LIGHT = {tint:TINT_DAY, night:0, sunEl:0.45, warm:0};
+const SKY_DAY = [[61,143,224],[134,201,255],[223,243,255]], SKY_WARM = [[90,120,200],[255,170,130],[255,205,130]], SKY_NIGHT = [[60,80,165],[95,115,195],[140,160,215]];
+function lighting(){
+  const C = CYCLE, total = C.day + C.dusk + C.night + C.dawn;
+  let t = dayT % total, tint, sunEl, warm = 0;
+  if (t < C.day){ tint = TINT_DAY; sunEl = lerp(0.5, 0.22, t/C.day); }
+  else if ((t -= C.day) < C.dusk){ const k = t/C.dusk; tint = k < 0.5 ? mix3(TINT_DAY, TINT_SET, k*2) : mix3(TINT_SET, TINT_NIGHT, (k-0.5)*2); sunEl = lerp(0.22, -0.1, k); warm = Math.sin(k*Math.PI); }
+  else if ((t -= C.dusk) < C.night){ tint = TINT_NIGHT; sunEl = -0.2; }
+  else { t -= C.night; const k = t/C.dawn; tint = k < 0.5 ? mix3(TINT_NIGHT, TINT_RISE, k*2) : mix3(TINT_RISE, TINT_DAY, (k-0.5)*2); sunEl = lerp(-0.1, 0.5, k); warm = Math.sin(k*Math.PI); }
+  const lum = (tint[0]+tint[1]+tint[2])/3, nl = (TINT_NIGHT[0]+TINT_NIGHT[1]+TINT_NIGHT[2])/3;
+  return {tint, night: clamp(1 - (lum - nl)/(255 - nl), 0, 1), sunEl, warm};
+}
+const NIGHT_STARS = Array.from({length:170}, () => ({az: Math.random()*Math.PI*2, el: 0.09 + Math.pow(Math.random(),0.7)*1.2, r: rnd(0.6,1.8), tw: Math.random()*6}));
+let lights = [];
+function addLight(lx, ly, r, c, a=1){ // remember a glowing spot (in the current drawing transform) to draw after dark
+  if (LIGHT.night < 0.05) return;
+  const m = ctx.getTransform(), p = m.transformPoint(new DOMPoint(lx, ly));
+  lights.push({x:p.x, y:p.y, r: Math.max(r*Math.hypot(m.a, m.b), 3*DPR), c, a});
+}
+function drawLights(){
+  const n = LIGHT.night; if (n < 0.05 || !lights.length) return;
+  ctx.save(); ctx.setTransform(1,0,0,1,0,0); ctx.globalCompositeOperation = 'lighter';
+  for (const L of lights){
+    const g = ctx.createRadialGradient(L.x, L.y, 0, L.x, L.y, L.r);
+    g.addColorStop(0, `rgba(${L.c},${0.95*n*L.a})`); g.addColorStop(0.25, `rgba(${L.c},${0.55*n*L.a})`); g.addColorStop(1, `rgba(${L.c},0)`);
+    ctx.fillStyle = g; ctx.fillRect(L.x - L.r, L.y - L.r, L.r*2, L.r*2);
+  }
+  ctx.restore();
+}
+function drawNightSky(hy){
+  const n = LIGHT.night; if (n < 0.05) return;
+  const c = {};
+  for (const st of NIGHT_STARS){
+    const ce = Math.cos(st.el);
+    toCam(cam.x + Math.sin(st.az)*ce*1000, cam.y + Math.sin(st.el)*1000, cam.z + Math.cos(st.az)*ce*1000, c);
+    if (c.z < 1) continue;
+    const x = F*c.x/c.z, y = -F*c.y/c.z;
+    const tw = 0.6 + 0.4*Math.sin(T*2 + st.tw);
+    ctx.globalAlpha = n*tw; ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(x, y, st.r, 0, 7); ctx.fill();
+  }
+  // moon (opposite the sun)
+  const rel = angDiff(cam.yaw, 0.9 + Math.PI);
+  if (Math.abs(rel) < 1.2){
+    const mx = F*Math.tan(rel), my = hy - F*0.38, R = F*0.045;
+    const g = ctx.createRadialGradient(mx,my,R*0.8,mx,my,R*3.5);
+    g.addColorStop(0,`rgba(220,230,255,${0.35*n})`); g.addColorStop(1,'rgba(220,230,255,0)');
+    ctx.globalAlpha = 1; ctx.fillStyle = g; ctx.beginPath(); ctx.arc(mx,my,R*3.5,0,7); ctx.fill();
+    ctx.globalAlpha = n; ctx.fillStyle = '#fbf6dc'; ctx.beginPath(); ctx.arc(mx,my,R,0,7); ctx.fill();
+    ctx.fillStyle = 'rgba(200,195,170,0.7)';
+    for (const [dx,dy,r] of [[-0.3,-0.2,0.22],[0.3,0.25,0.16],[0.1,-0.45,0.1],[-0.15,0.4,0.12]]){ ctx.beginPath(); ctx.arc(mx+dx*R, my+dy*R, r*R, 0, 7); ctx.fill(); }
+  }
+  ctx.globalAlpha = 1;
 }
 
 // ---------- Player plane ----------
@@ -575,7 +635,7 @@ function updateParts(dt){
   parts = parts.filter(p => p.life < p.max);
 }
 function update(dt){
-  T += dt;
+  T += dt; dayT += dt;
   if (state==='fly'){ updatePlane(dt); updCam(dt); }
   else if (state==='crash'){
     crashT += dt;
@@ -622,13 +682,14 @@ function mountainH(a, k){
 }
 function drawSkyAndGround(hy, big){
   let g = ctx.createLinearGradient(0, hy - H*1.1, 0, hy);
-  g.addColorStop(0, '#3d8fe0'); g.addColorStop(0.65, '#86c9ff'); g.addColorStop(1, '#dff3ff');
+  const skyC = i => { let c = mix3(SKY_DAY[i], SKY_NIGHT[i], LIGHT.night); c = mix3(c, SKY_WARM[i], LIGHT.warm*0.85); return `rgb(${c[0]|0},${c[1]|0},${c[2]|0})`; };
+  g.addColorStop(0, skyC(0)); g.addColorStop(0.65, skyC(1)); g.addColorStop(1, skyC(2));
   ctx.fillStyle = g; ctx.fillRect(-big, hy - big*3, big*2, big*3 + 1);
   // sun
   const sa = 0.9; // sun heading (radians)
   const rel = angDiff(cam.yaw, sa);
-  if (Math.abs(rel) < 1.2){
-    const sx = F*Math.tan(rel), sy = hy - F*0.42;
+  if (Math.abs(rel) < 1.2 && LIGHT.sunEl > -0.08){
+    const sx = F*Math.tan(rel), sy = hy - F*Math.tan(LIGHT.sunEl);
     const sg = ctx.createRadialGradient(sx,sy,0,sx,sy,F*0.18);
     sg.addColorStop(0,'rgba(255,250,200,0.95)'); sg.addColorStop(0.25,'rgba(255,240,150,0.7)'); sg.addColorStop(1,'rgba(255,240,150,0)');
     ctx.fillStyle = sg; ctx.beginPath(); ctx.arc(sx,sy,F*0.18,0,7); ctx.fill();
@@ -680,6 +741,9 @@ function drawHouse(h, x, y, s, a){
   if (w > 10){
     ctx.fillStyle = '#7a4a2a'; ctx.fillRect(x - w*0.08, y - ht*0.55, w*0.16, ht*0.55);
     ctx.fillStyle = '#9fd3ff'; ctx.fillRect(x - w*0.38, y - ht*0.7, w*0.18, ht*0.28); ctx.fillRect(x + w*0.2, y - ht*0.7, w*0.18, ht*0.28);
+  }
+  if (w > 3){
+    addLight(x - w*0.29, y - ht*0.56, w*0.22, '255,210,110', a); addLight(x + w*0.29, y - ht*0.56, w*0.22, '255,210,110', a);
   }
   ctx.globalAlpha = 1;
 }
@@ -747,6 +811,8 @@ function drawOtherPlane(o, x, y, s, a, dir){
   // windows
   ctx.fillStyle = '#3b5f8a'; for (let k=0;k<4;k++){ ctx.beginPath(); ctx.arc(-L*0.12 + k*L*0.1, -L*0.03, L*0.022, 0, 7); ctx.fill(); }
   ctx.beginPath(); ctx.ellipse(L*0.38, -L*0.04, L*0.06, L*0.035, -0.4, 0, 7); ctx.fill();
+  if ((T + o.t) % 1 < 0.5) addLight(-L*0.5, -L*0.32, L*0.18, '255,60,60', a);
+  addLight(L*0.5, 0, L*0.12, '255,255,230', a);
   // wing
   ctx.fillStyle = o.c; ctx.beginPath(); ctx.moveTo(-L*0.05, L*0.02); ctx.lineTo(L*0.14, L*0.02); ctx.lineTo(-L*0.02, L*0.26); ctx.lineTo(-L*0.14, L*0.26); ctx.fill();
   // propeller blur
@@ -772,6 +838,7 @@ function drawBalloon(o, x, y, s, a){
   ctx.strokeStyle = '#7a5230'; ctx.lineWidth = Math.max(1, R*0.04);
   ctx.beginPath(); ctx.moveTo(x - R*0.25, y + R*1.15); ctx.lineTo(x - R*0.2, y + R*1.6); ctx.moveTo(x + R*0.25, y + R*1.15); ctx.lineTo(x + R*0.2, y + R*1.6); ctx.stroke();
   ctx.fillStyle = '#a0703f'; ctx.fillRect(x - R*0.24, y + R*1.58, R*0.48, R*0.34);
+  if (Math.sin(o.t*1.3) > 0.3) addLight(x, y + R*1.3, R*0.7*(0.8+Math.random()*0.3), '255,150,50', a);
   if (o.happy > 0){ ctx.globalAlpha = a*Math.min(1,o.happy); heart(x + R*0.9, y - R*1.2 - (2.2-o.happy)*R*0.6, R*0.22, '#ff4f7b'); }
   ctx.globalAlpha = 1;
 }
@@ -791,6 +858,16 @@ function drawPlayer(x, y, s){
   const c = paint(), dark = shade(c, 0.72), light = shade(c, 1.15);
   ctx.save(); ctx.translate(x, y); ctx.rotate(P.roll); ctx.scale(s, s);
   ctx.lineJoin = 'round';
+  if (P.kind === 'heli'){
+    if (T % 1 < 0.5) addLight(0, -1.5, 0.9, '255,50,50');
+    addLight(0, 0.9, 1.6, '255,255,220', 0.8);                    // search light
+  } else {
+    const tipX = P.kind === 'jet' ? 4.6 : 4.0, tipY = P.kind === 'jet' ? 0.38 : 0.08;
+    addLight(-tipX, tipY, 0.8, '255,50,50'); addLight(tipX, tipY, 0.8, '60,255,90');
+    if (T % 1.2 < 0.12) addLight(0, -0.9, 1.4, '255,255,255');      // strobe
+    if (P.gear) addLight(0, 0.5, 1.5, '255,255,220', 0.8);         // landing light
+    if (P.kind === 'jet' && P.throttle > 0.05) addLight(0, 0.12, 1.2*P.throttle + 0.4, '255,150,50');
+  }
   const tilt = clamp((P.pitch - cam.pitch)*3, -1.2, 1.2); // how much top/bottom we see
   if (P.kind === 'jet'){ drawJetBody(c, dark, light, tilt); ctx.restore(); return; }
   if (P.kind === 'heli'){ drawHeliBody(c, dark, light, tilt); ctx.restore(); return; }
@@ -986,7 +1063,16 @@ function drawWorld(){
   for (const f of flats) if (f.a > 0.02) fillGround(f.pts, f.c, f.a);
   // runway
   const rd = Math.hypot(cam.x, cam.z - 60);
-  if (rd < FAR + 400){ const a = fogA(rd - 330); for (const q of runwayQuads) fillGround(q.pts, q.c, a); }
+  if (rd < FAR + 400){ const a = fogA(rd - 330); for (const q of runwayQuads) fillGround(q.pts, q.c, a);
+    if (LIGHT.night > 0.05){
+      const lc = {};
+      for (let z = RUNWAY.z0; z <= RUNWAY.z1; z += 40) for (const x of [-18, 18]){
+        toCam(x, 0.3, z, lc); if (lc.z < 1) continue;
+        const col = z === RUNWAY.z0 ? '80,255,120' : z + 40 > RUNWAY.z1 ? '255,80,80' : '255,235,170';
+        addLight(F*lc.x/lc.z, -F*lc.y/lc.z, clamp(3*F/lc.z, 2, 22), col, a);
+      }
+    }
+  }
   // hangar
   toCam(48, 0, -170, c); if (c.z > 3){ const s = F/c.z; bills.push({z:c.z, k:'hangar', x:s*c.x, y:-s*c.y, s, a:fogA(Math.hypot(48-cam.x,-170-cam.z))}); }
   // shadow of player
@@ -1162,14 +1248,24 @@ function drawParts(){
 }
 
 function render(){
+  LIGHT = lighting(); lights = [];
   ctx.setTransform(DPR,0,0,DPR,0,0);
   ctx.save();
   let shakeX = 0, shakeY = 0;
   if (wobble > 0){ shakeX = Math.sin(T*50)*wobble*10; shakeY = Math.cos(T*43)*wobble*8; }
   ctx.translate(W/2 + shakeX, H*0.48 + shakeY); ctx.rotate(-cam.roll);
   drawWorld();
+  const tn = LIGHT.tint;
+  if (tn[0] < 254.5 || tn[1] < 254.5 || tn[2] < 254.5){ // evening / night colouring
+    const bigR = Math.hypot(W,H)*2;
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = `rgb(${tn[0]|0},${tn[1]|0},${tn[2]|0})`; ctx.fillRect(-bigR, -bigR, bigR*2, bigR*2);
+    ctx.globalCompositeOperation = 'source-over';
+    drawNightSky(F*Math.tan(cam.pitch));
+  }
   ctx.restore();
-  if (whiteout > 0){ ctx.fillStyle = `rgba(255,255,255,${Math.min(0.85, whiteout)})`; ctx.fillRect(0,0,W,H); }
+  drawLights();
+  if (whiteout > 0){ const wc = mix3([255,255,255], [150,165,210], LIGHT.night); ctx.fillStyle = `rgba(${wc[0]|0},${wc[1]|0},${wc[2]|0},${Math.min(0.85, whiteout)})`; ctx.fillRect(0,0,W,H); }
   if (flash > 0){ ctx.fillStyle = `rgba(255,240,170,${flash*0.45})`; ctx.fillRect(0,0,W,H); }
   drawYoke(); drawGas(); drawGear(); drawPicker(); drawHUD(); drawParts();
   if (fade > 0){ ctx.fillStyle = `rgba(255,255,255,${fade})`; ctx.fillRect(0,0,W,H); }

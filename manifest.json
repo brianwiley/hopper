@@ -1,0 +1,11 @@
+{
+  "name": "Cloud Hopper",
+  "short_name": "Cloud Hopper",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#7cc6ff",
+  "theme_color": "#7cc6ff",
+  "icons": [{"src": "icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any"}]
+}

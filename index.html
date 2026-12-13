@@ -150,6 +150,11 @@ const SFX = {
   gear_down(){ tone('sawtooth',180,420,0.45,0.05); tone('sine',130,70,0.14,0.35,0.45); noise(0.08,0.2,900,500,2,0.45); },
   nope(){ tone('square',300,260,0.08,0.05); tone('square',300,260,0.08,0.05,0.12); },
   beep(){ tone('square',1000,1000,0.08,0.06); tone('square',1000,1000,0.08,0.06,0.14); },
+  engine_on(){ for (let k=0;k<4;k++){ noise(0.1,0.28,320,140,1,k*0.17); tone('square',55,48,0.1,0.05,k*0.17); } tone('sawtooth',45,95,0.7,0.06,0.6); },
+  engine_off(){ tone('sawtooth',95,28,1.1,0.06); noise(0.4,0.12,500,150,1,0.1); },
+  splash(){ noise(1.0,0.5,1400,180,0.5); tone('sine',700,180,0.35,0.2); tone('sine',500,900,0.12,0.12,0.55); tone('sine',400,800,0.12,0.1,0.8); },
+  horn(){ tone('sawtooth',196,196,0.55,0.07); tone('sawtooth',247,247,0.55,0.05); },
+  whale(){ noise(0.7,0.3,300,2600,0.6); tone('sine',240,420,0.7,0.14,0.35); tone('sine',420,300,0.6,0.1,1.0); },
   pick_prop(){ for (let k=0;k<4;k++) tone('square',120,90,0.06,0.07,k*0.08); },
   pick_jet(){ noise(0.7,0.3,400,3200,1.2); tone('sawtooth',180,520,0.5,0.04); },
   pick_heli(){ for (let k=0;k<5;k++) noise(0.07,0.35,320,200,1.5,k*0.11); }
@@ -168,6 +173,7 @@ function updEngine(){
   } else {
     f = 52 + th*70 + P.v*0.7; wf = 8 + th*22; wg = 0.25; lpf = 280 + th*900 + P.v*4; gain = 0.02 + th*0.05;
   }
+  f *= 0.35 + 0.65*rpm; wf *= 0.3 + 0.7*rpm; gain *= rpm; ng *= rpm;
   eng.o1.frequency.setTargetAtTime(f,t,0.12); eng.o2.frequency.setTargetAtTime(f*1.012+1,t,0.12);
   eng.wob.frequency.setTargetAtTime(wf,t,0.12); eng.wobG.gain.setTargetAtTime(wg,t,0.12);
   eng.lp.frequency.setTargetAtTime(lpf,t,0.12);
@@ -196,7 +202,7 @@ const NIGHT_STARS = Array.from({length:170}, () => ({az: Math.random()*Math.PI*2
 let lights = [];
 // Sun/moon button: fast-forward to night (or morning) over ~3 seconds; the normal cycle continues after
 let daySkip = null, skyPop = 0;
-function skyBtnGeom(){ const g = gearGeom(); return {r: g.r*0.85, x: g.x - g.r*2.5, y: g.y}; }
+function skyBtnGeom(){ const g = gasGeom(); return {r: g.sr, x: g.cx, y: g.sy}; }
 function toggleDayNight(){
   const C = CYCLE, total = C.day + C.dusk + C.night + C.dawn;
   const cur = daySkip ? daySkip.target : dayT;
@@ -272,13 +278,14 @@ function drawNightSky(hy){
 
 // ---------- Player plane ----------
 const START = {x:0, z:-235};
-const P = {x:0,y:0,z:0,yaw:0,pitch:0,roll:0,v:0,vy:0,onGround:true,throttle:0,kind:save.kind,gear:true};
+const P = {x:0,y:0,z:0,yaw:0,pitch:0,roll:0,v:0,vy:0,onGround:true,throttle:0,kind:save.kind,gear:true,engine:false};
 let gearAnim = 1, gearShake = 0, gearWarnT = 0;
+let rpm = 0, propA = 0, rotorA = 0, engA = 0, engPop = 0;   // engine spin-up (0 = off, 1 = running)
 const V = () => VEHICLES[P.kind];
 let state = 'fly', crashT = 0, crashAt = null, fade = 0, resetT = 0, T = 0;
 function resetPlane(){
-  Object.assign(P,{x:START.x,y:0,z:START.z,yaw:0,pitch:0,roll:0,v:0,vy:0,onGround:true,throttle:0,kind:save.kind,gear:true});
-  gearAnim = 1;
+  Object.assign(P,{x:START.x,y:0,z:START.z,yaw:0,pitch:0,roll:0,v:0,vy:0,onGround:true,throttle:0,kind:save.kind,gear:true,engine:false});
+  gearAnim = 1; rpm = 0;
   cam.yaw = 0; cam.pitch = -0.07; cam.roll = 0; placeCam(1);
   resetT = 0;
 }
@@ -316,8 +323,9 @@ function gasGeom(){
   const gw = clamp(m*0.2, 86, 140);
   const right = Math.max(14, SAFE.r + 10);
   const cx = W - right - gw*0.5;
-  const top = Math.max(SAFE.t + gw*0.75, H*0.2), bot = H - Math.max(SAFE.b + gw*0.55, H*0.12);
-  return {gw, cx, top, bot, zone: cx - gw*0.9};
+  const sr = clamp(m*0.065, 26, 44), sy = Math.max(SAFE.t, 8) + sr + 4;   // sun/moon button sits above the slider
+  const top = Math.max(sy + sr + gw*0.8, H*0.2), bot = H - Math.max(SAFE.b + gw*0.55, H*0.12);
+  return {gw, cx, top, bot, zone: cx - gw*0.9, sr, sy};
 }
 function yokeGeom(){
   const R = Math.min(W,H)*0.2;
@@ -349,9 +357,14 @@ function choose(kind){
 }
 // ---------- Landing gear button (planes only) ----------
 const gearOn = () => state==='fly' && P.kind !== 'heli';
-function gearGeom(){
-  const g = gasGeom(), r = clamp(Math.min(W,H)*0.075, 30, 50);
-  return {r, x: g.zone - r*1.25, y: g.top + r*0.4};
+// gear + engine buttons sit side by side above the yoke
+function leftBtnGeom(){ const {R, bx, by} = yokeGeom(); const r = clamp(Math.min(W,H)*0.07, 28, 46); return {r, bx, y: by - R*1.75 - r*0.2}; }
+function gearGeom(){ const g = leftBtnGeom(); return {r: g.r, x: g.bx - g.r*1.25, y: g.y}; }
+function engGeom(){ const g = leftBtnGeom(); return {r: g.r, x: g.bx + g.r*1.25, y: g.y}; }
+function toggleEngine(){
+  P.engine = !P.engine;
+  P.engine ? SFX.engine_on() : SFX.engine_off();
+  engPop = 1;
 }
 const gearWarn = () => gearOn() && !P.gear && !P.onGround && P.y < 45 && P.vy < 0;
 function toggleGear(){
@@ -362,6 +375,7 @@ cv.addEventListener('pointerdown', e => {
   e.preventDefault(); audioInit();
   if (state==='fly'){ const b = skyBtnGeom(); if (Math.hypot(e.clientX-b.x, e.clientY-b.y) < b.r*1.2){ toggleDayNight(); return; } }
   if (gearOn()){ const b = gearGeom(); if (Math.hypot(e.clientX-b.x, e.clientY-b.y) < b.r*1.2){ toggleGear(); return; } }
+  if (state==='fly'){ const b = engGeom(); if (Math.hypot(e.clientX-b.x, e.clientY-b.y) < b.r*1.2){ toggleEngine(); return; } }
   if (pickShow > 0.5){
     for (const b of pickerGeom()) if (Math.hypot(e.clientX-b.x, e.clientY-b.y) < b.r*1.15){ choose(b.kind); return; }
   }
@@ -405,8 +419,26 @@ function cellData(i,j){
   if (cells.size > 4000) cells.clear();
   const r = k => hash(i,j,k);
   const cx = i*CELL, cz = j*CELL;
-  d = {cx, cz, patch:null, pond:null, trees:[], houses:[]};
-  const pondHere = r(8) < 0.1 && !(Math.abs(cx) < 400 && cz > -700 && cz < 800);
+  d = {cx, cz, patch:null, pond:null, trees:[], houses:[], waves:[], island:null};
+  if (cz - CELL*0.5 > coastZ(cx) + 20){            // open sea: waves, sometimes an island
+    if (r(90) < 0.07 && cz - coastZ(cx) > 260){
+      const ir = 45 + r(91)*45, ix = cx + (r(92)-0.5)*60, iz = cz + (r(93)-0.5)*60, sand = [], grass = [];
+      for (let k=0;k<14;k++){ const a = k/14*Math.PI*2, w = 0.9 + 0.2*r(100+k);
+        sand.push([ix + Math.cos(a)*ir*w, iz + Math.sin(a)*ir*w]); grass.push([ix + Math.cos(a)*ir*w*0.62, iz + Math.sin(a)*ir*w*0.62]); }
+      d.island = {x:ix, z:iz, r:ir, sand, grass};
+      const np = 2 + Math.floor(r(94)*3);
+      for (let k=0;k<np;k++){ const a = r(120+k)*Math.PI*2, rr = r(130+k)*ir*0.5;
+        d.trees.push({x: ix + Math.cos(a)*rr, z: iz + Math.sin(a)*rr, h: 12 + r(140+k)*5, c:'#3faa4a', palm:true, lean: (r(150+k)-0.5)*0.6}); }
+    }
+    for (let k=0;k<6;k++){
+      const wx = cx + (r(80+k*2)-0.5)*CELL, wz = cz + (r(81+k*2)-0.5)*CELL;
+      if (d.island && Math.hypot(wx-d.island.x, wz-d.island.z) < d.island.r*1.2) continue;
+      d.waves.push({x:wx, z:wz, ph: r(160+k)*6});
+    }
+    cells.set(key, d); return d;
+  }
+  const inland = (x, z, m) => z < coastZ(x) - BEACH - m;
+  const pondHere = r(8) < 0.1 && !(Math.abs(cx) < 400 && cz > -700 && cz < 800) && inland(cx, cz, 150);
   if (pondHere){
     const pr = 30 + r(9)*40, px = cx+(r(10)-0.5)*80, pz = cz+(r(11)-0.5)*80, pts=[];
     for (let k=0;k<12;k++){ const a=k/12*Math.PI*2, rr = pr*(0.85+0.3*r(40+k)); pts.push([px+Math.cos(a)*rr*1.3, pz+Math.sin(a)*rr]); }
@@ -416,22 +448,35 @@ function cellData(i,j){
     const px = cx+(r(2)-0.5)*(CELL-2*hw), pz = cz+(r(3)-0.5)*(CELL-2*hd);
     const ca = Math.cos(a), s = Math.sin(a), pts = [];
     for (const [u,v] of [[-1,-1],[1,-1],[1,1],[-1,1]]) pts.push([px + u*hw*ca - v*hd*s, pz + u*hw*s + v*hd*ca]);
-    d.patch = {pts, x:px, z:pz, c: FIELD[Math.floor(r(7)*FIELD.length)], stripes: r(12) < 0.4};
+    if (pts.every(([x,z]) => inland(x, z, 5))) d.patch = {pts, x:px, z:pz, c: FIELD[Math.floor(r(7)*FIELD.length)], stripes: r(12) < 0.4};
   }
   const nt = Math.floor(r(13)*7);
   for (let k=0;k<nt;k++){
     const tx = cx + (r(20+k*3)-0.5)*CELL, tz = cz + (r(21+k*3)-0.5)*CELL;
     if (nearRunwayPt(tx,tz)) continue;
     if (d.pond && Math.hypot(tx-d.pond.x, tz-d.pond.z) < d.pond.r*1.5) continue;
+    if (tz > coastZ(tx) - 8) continue;                                        // that's water
+    if (!inland(tx, tz, 0)){ d.trees.push({x:tx, z:tz, h: 12 + r(22+k*3)*5, c:'#3faa4a', palm:true, lean:(r(70+k)-0.5)*0.6}); continue; } // beach palm
     d.trees.push({x:tx, z:tz, h: 9 + r(22+k*3)*9, c: CROWN[Math.floor(r(60+k)*CROWN.length)], pine: r(70+k) < 0.3});
   }
   if (r(30) < 0.3){
     const hx = cx + (r(31)-0.5)*CELL*0.6, hz = cz + (r(32)-0.5)*CELL*0.6;
-    if (!nearRunwayPt(hx,hz) && !(d.pond && Math.hypot(hx-d.pond.x,hz-d.pond.z) < d.pond.r*1.6))
+    if (!nearRunwayPt(hx,hz) && inland(hx, hz, 15) && !(d.pond && Math.hypot(hx-d.pond.x,hz-d.pond.z) < d.pond.r*1.6))
       d.houses.push({x:hx, z:hz, roof: ROOF[Math.floor(r(33)*ROOF.length)], wall: WALL[Math.floor(r(34)*WALL.length)]});
   }
   cells.set(key, d); return d;
 }
+// ---------- Sea (north of the airport) ----------
+const coastZ = x => 1350 + 260*Math.sin(x/650) + 110*Math.sin(x/230 + 1.3);
+const BEACH = 50;
+function islandAt(x, z){
+  const i = Math.round(x/CELL), j = Math.round(z/CELL);
+  for (let a=i-1;a<=i+1;a++) for (let b=j-1;b<=j+1;b++){
+    const d = cellData(a,b); if (d.island && Math.hypot(x-d.island.x, z-d.island.z) < d.island.r) return d.island;
+  }
+  return null;
+}
+const isWater = (x, z) => z > coastZ(x) && !islandAt(x, z);
 // runway geometry (world quads on y=0)
 const RUNWAY = {x0:-16, x1:16, z0:-270, z1:390};
 const runwayQuads = (() => {
@@ -454,7 +499,7 @@ const BIRD_COLORS = ['#ff5a5a','#3b7dd8','#ffcf33','#ff8c1a','#6b4bd6','#2b2b2b'
 const PLANE_COLORS = ['#e84a5f','#2d9cdb','#27ae60','#f2994a','#9b51e0','#f2c94c'];
 const BALLOON_SETS = [['#ff5a5a','#ffcf33','#3b7dd8'],['#9b51e0','#ff7ac8','#ffffff'],['#27ae60','#ffcf33','#ff8c1a'],['#2d9cdb','#ffffff','#e84a5f']];
 let skyObjs = [];
-const COUNTS = {cloud:30, birds:16, plane:8, balloon:8};
+const COUNTS = {cloud:30, birds:16, plane:8, balloon:8, boat:7, whale:4};
 function newObj(type){
   const o = {type, x:0,y:0,z:0, vx:0,vy:0,vz:0, seen:false, happy:0, t:Math.random()*10};
   if (type==='cloud'){ o.r = rnd(26,48); o.flat = rnd(0.55,0.75); }
@@ -469,9 +514,22 @@ function newObj(type){
     o.vx = Math.sin(h)*s; o.vz = Math.cos(h)*s;
   }
   if (type==='balloon'){ o.set = pick(BALLOON_SETS); o.vx = rnd(-2,2); o.vz = rnd(-2,2); }
+  if (type==='boat'){ o.sea = true; o.hull = pick(['#e84a5f','#2d9cdb','#ffffff','#f2c94c','#27ae60']); o.sail = pick(['#ffffff','#ffcf33','#ff7ac8','#7be07b','#ff8c1a']);
+    const h = Math.random()*Math.PI*2, sp = rnd(3,6); o.vx = Math.sin(h)*sp; o.vz = Math.cos(h)*sp; }
+  if (type==='whale'){ o.sea = true; o.c = pick(['#4a6d8c','#3d5a75','#5b7fa3']); const h = Math.random()*Math.PI*2, sp = rnd(1.5,3); o.vx = Math.sin(h)*sp; o.vz = Math.cos(h)*sp; }
   return o;
 }
+function placeSea(o){
+  for (let k=0;k<12;k++){
+    const a = P.yaw + rnd(-1.3,1.3), d = rnd(400,1400);
+    const x = P.x + Math.sin(a)*d; let z = P.z + Math.cos(a)*d;
+    const cz = coastZ(x); if (z < cz + 120) z = cz + rnd(120, 900);
+    if (!islandAt(x, z)){ o.x = x; o.z = z; break; }
+  }
+  o.y = o.baseY = 0; o.seen = false; o.happy = 0;
+}
 function placeObj(o, ahead, minD, maxD){
+  if (o.sea){ placeSea(o); return; }
   const a = ahead ? P.yaw + rnd(-0.9,0.9) : Math.random()*Math.PI*2;
   const d = rnd(minD, maxD);
   o.x = P.x + Math.sin(a)*d; o.z = P.z + Math.cos(a)*d;
@@ -488,7 +546,7 @@ function initSky(){
     skyObjs.push(o);
   }
 }
-const RADIUS = {birds:60, plane:70, balloon:60};
+const RADIUS = {birds:60, plane:70, balloon:60, boat:65, whale:65};
 const ASSIST = 0.8; // gentle auto-steer toward nearby birds/planes/clouds (0 = off)
 
 // ---------- Particles & effects ----------
@@ -545,15 +603,18 @@ function collect(o){
   if (o.type==='birds'){ SFX.tweet(); burst(sp,'heart'); }
   if (o.type==='plane'){ SFX.ding(); burst(sp,'spark'); }
   if (o.type==='balloon'){ SFX.boing(); burst(sp,'heart'); }
+  if (o.type==='boat'){ SFX.horn(); burst(sp,'spark'); }
+  if (o.type==='whale'){ SFX.whale(); burst(sp,'heart'); }
   setTimeout(SFX.twinkle, 250);
   addStar(sp);
 }
 
 // ---------- Crash ----------
-function doCrash(){
-  state = 'crash'; crashT = 0;
+let crashKind = 'poof';
+function doCrash(kind){
+  state = 'crash'; crashT = 0; crashKind = kind || 'poof';
   crashAt = {x:P.x, y:Math.max(1.5,P.y), z:P.z};
-  SFX.crash(); wobble = 1;
+  crashKind === 'splash' ? SFX.splash() : SFX.crash(); wobble = 1;
   loseStars();
   setTimeout(SFX.sad, 500);
 }
@@ -563,10 +624,11 @@ function aimAssist(){
   let best = null, bd = 420;
   for (const o of skyObjs){
     if (o.seen) continue;
-    const dx = o.x-P.x, dz = o.z-P.z, d = Math.hypot(dx, o.y-P.y, dz);
+    const ty = o.y + (o.sea ? 28 : 0);   // skim over boats & whales, don't dive into the water
+    const dx = o.x-P.x, dz = o.z-P.z, d = Math.hypot(dx, ty-P.y, dz);
     if (d > bd) continue;
     const da = angDiff(P.yaw, Math.atan2(dx,dz));
-    if (Math.abs(da) < 0.7){ best = {da, pa: Math.atan2(o.y-P.y, Math.hypot(dx,dz)), dy: o.y-P.y}; bd = d; }
+    if (Math.abs(da) < 0.7){ best = {da, pa: Math.atan2(ty-P.y, Math.hypot(dx,dz)), dy: ty-P.y}; bd = d; }
   }
   return best;
 }
@@ -575,8 +637,9 @@ function updatePlane(dt){
   const sx = stick.x, sy = stick.y;
   if (P.kind === 'heli'){ updateHeli(dt, sx, sy); return; }
   const K = V();
-  const target = P.throttle * K.vmax * (P.gear ? 0.9 : 1);
-  P.v += (target - P.v) * (P.onGround && P.throttle < 0.05 ? 0.6 : K.accel) * dt;
+  const thrust = P.throttle * rpm;
+  const target = thrust * K.vmax * (P.gear ? 0.9 : 1);
+  P.v += (target - P.v) * (P.onGround && thrust < 0.05 ? 0.6 : K.accel) * dt;
   P.v -= Math.sin(P.pitch) * 7 * dt;
   P.v = clamp(P.v, 0, K.vmax*1.25);
   if (P.onGround){
@@ -588,6 +651,7 @@ function updatePlane(dt){
     if (P.pitch < 0) P.pitch = 0;
     P.x += Math.sin(P.yaw) * P.v * dt; P.z += Math.cos(P.yaw) * P.v * dt;
     P.vy = 0;
+    if (isWater(P.x, P.z)){ doCrash('splash'); return; }
     if (P.pitch > 0.07 && P.v > K.takeoff){ P.onGround = false; P.y = 0.4; SFX.whee(); }
   } else {
     P.roll += (sx*0.85 - P.roll) * Math.min(1, 3*dt);
@@ -606,7 +670,8 @@ function updatePlane(dt){
     P.z += Math.cos(P.yaw)*Math.cos(P.pitch)*P.v*dt;
     P.y += vy*dt; P.vy = vy;
     if (P.y <= 0){
-      if (vy < -HARD_LANDING || Math.abs(P.roll) > 0.6 || gearAnim < 0.8) { P.y = 0; doCrash(); } // no wheels = belly landing
+      if (isWater(P.x, P.z)) { P.y = 0; doCrash('splash'); }
+      else if (vy < -HARD_LANDING || Math.abs(P.roll) > 0.6 || gearAnim < 0.8) { P.y = 0; doCrash(); } // no wheels = belly landing
       else { P.y = 0; P.onGround = true; P.pitch = Math.max(0, P.pitch); P.roll *= 0.3; SFX.thump(); }
     }
   }
@@ -614,7 +679,7 @@ function updatePlane(dt){
 // Helicopter: gas = forward speed, yoke left/right = turn, yoke up/down = go up/down. Lets go = hover.
 function updateHeli(dt, sx, sy){
   const K = V();
-  P.v += (P.throttle*K.vmax - P.v) * 0.8 * dt; P.v = clamp(P.v, 0, K.vmax);
+  P.v += (P.throttle*rpm*K.vmax - P.v) * 0.8 * dt; P.v = clamp(P.v, 0, K.vmax);
   P.yaw += sx * 1.0 * dt;
   P.roll += (sx*0.35 - P.roll) * Math.min(1, 4*dt);
   P.pitch += (-(P.v/K.vmax)*0.12 - P.pitch) * Math.min(1, 3*dt);
@@ -623,16 +688,19 @@ function updateHeli(dt, sx, sy){
     const best = aimAssist();
     if (best){ P.yaw += best.da * ASSIST * 0.9 * dt; if (Math.abs(sy) < 0.3) tvy = clamp(best.dy*0.5, -6, 6) * ASSIST; }
   }
+  if (rpm < 1) tvy = tvy*rpm - 5*(1 - rpm);   // engine off: drifts gently down
   if (P.y > 560) tvy = Math.min(tvy, -(P.y - 560)*0.1);
   P.vy += (tvy - P.vy) * Math.min(1, 3*dt);
   P.x += Math.sin(P.yaw) * P.v * dt; P.z += Math.cos(P.yaw) * P.v * dt;
   if (P.onGround){
-    if (sy > 0.15){ P.onGround = false; P.y = 0.3; P.vy = Math.max(P.vy, 2); SFX.whee(); }
+    if (isWater(P.x, P.z)){ doCrash('splash'); return; }
+    if (sy > 0.15 && rpm > 0.85){ P.onGround = false; P.y = 0.3; P.vy = Math.max(P.vy, 2); SFX.whee(); }
     else { P.y = 0; P.vy = 0; return; }
   }
   P.y += P.vy * dt;
   if (P.y <= 0){
-    if (P.vy < -HARD_LANDING) { P.y = 0; doCrash(); }
+    if (isWater(P.x, P.z)) { P.y = 0; doCrash('splash'); }
+    else if (P.vy < -HARD_LANDING) { P.y = 0; doCrash(); }
     else { P.y = 0; P.vy = 0; P.onGround = true; P.roll *= 0.3; SFX.thump(); }
   }
 }
@@ -644,7 +712,11 @@ function updateSky(dt){
     if (o.type==='birds') o.y = o.baseY + Math.sin(o.t*0.7)*3;
     const dx = o.x-P.x, dy = o.y-P.y, dz = o.z-P.z;
     const hd = Math.hypot(dx,dz);
-    if (hd > 1750 || (o.seen && hd > 300)){ placeObj(o, true, 550, 1300); continue; }
+    if (o.sea){
+      if (!isWater(o.x + o.vx*3, o.z + o.vz*3)){ o.vx = -o.vx; o.vz = -o.vz; }    // stay off the beach
+      const nearSea = P.z > coastZ(P.x) - 1600;
+      if ((hd > 1750 && nearSea) || (o.seen && hd > 300)){ placeSea(o); continue; }
+    } else if (hd > 1750 || (o.seen && hd > 300)){ placeObj(o, true, 550, 1300); continue; }
     if (state==='fly' && !o.seen){
       const d = Math.hypot(dx,dy,dz);
       const rr = o.type==='cloud' ? o.r + 22 : RADIUS[o.type];
@@ -688,6 +760,8 @@ function update(dt){
   updateSky(dt); updateParts(dt);
   whiteout = Math.max(0, whiteout - dt*1.3);
   gearAnim = clamp(gearAnim + (P.gear ? dt : -dt)*1.1, 0, 1);
+  rpm = clamp(rpm + (P.engine && state==='fly' ? dt/1.6 : -dt/2.2), 0, 1);
+  propA += rpm*45*dt; rotorA += rpm*28*dt; engA += rpm*14*dt; engPop = Math.max(0, engPop - dt*3);
   gearShake = Math.max(0, gearShake - dt*3);
   if (gearWarn()){ gearWarnT -= dt; if (gearWarnT <= 0){ SFX.beep(); gearWarnT = 0.7; } } else gearWarnT = 0;
   pickShow = clamp(pickShow + (pickerOn() ? dt*4 : -dt*5), 0, 1);
@@ -717,8 +791,9 @@ function fillGround(pts, color, alpha){
 }
 function fogA(d){ return clamp((FAR - d)/450, 0, 1); }
 function mountainH(a, k){
-  return k ? 0.028 + 0.016*Math.sin(3*a+1) + 0.012*Math.sin(8*a+2) + 0.006*Math.sin(17*a)
-           : 0.045 + 0.022*Math.sin(2*a) + 0.014*Math.sin(5*a+1.3) + 0.008*Math.sin(11*a+0.4);
+  const lf = clamp((0.35 - Math.cos(a))/0.7, 0, 1);   // no mountains out over the sea (north)
+  return lf * (k ? 0.028 + 0.016*Math.sin(3*a+1) + 0.012*Math.sin(8*a+2) + 0.006*Math.sin(17*a)
+           : 0.045 + 0.022*Math.sin(2*a) + 0.014*Math.sin(5*a+1.3) + 0.008*Math.sin(11*a+0.4));
 }
 function drawSkyAndGround(hy, big){
   let g = ctx.createLinearGradient(0, hy - H*1.1, 0, hy);
@@ -765,7 +840,16 @@ function drawTree(t, x, y, s, a){
   ctx.globalAlpha = a;
   ctx.fillStyle = '#8a5a3b'; ctx.fillRect(x - h*0.06, y - h*0.4, h*0.12, h*0.4);
   ctx.fillStyle = t.c;
-  if (t.pine){
+  if (t.palm){
+    const lx = (t.lean||0)*h;
+    ctx.strokeStyle = '#9a6b3d'; ctx.lineWidth = Math.max(1, h*0.07); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.quadraticCurveTo(x + lx*0.2, y - h*0.5, x + lx, y - h*0.9); ctx.stroke();
+    ctx.strokeStyle = t.c; ctx.lineWidth = Math.max(1, h*0.09);
+    const tx = x + lx, ty = y - h*0.9;
+    for (let k=0;k<6;k++){ const a = -Math.PI/2 + (k-2.5)*0.55 + Math.sin(T*1.5 + k)*0.04;
+      ctx.beginPath(); ctx.moveTo(tx, ty); ctx.quadraticCurveTo(tx + Math.cos(a)*h*0.3, ty + Math.sin(a)*h*0.3 - h*0.08, tx + Math.cos(a)*h*0.45, ty + Math.sin(a)*h*0.2 + h*0.12); ctx.stroke(); }
+    ctx.fillStyle = '#7a4a2a'; ctx.beginPath(); ctx.arc(tx, ty + h*0.04, h*0.05, 0, 7); ctx.fill();
+  } else if (t.pine){
     ctx.beginPath(); ctx.moveTo(x, y - h*1.05); ctx.lineTo(x + h*0.33, y - h*0.25); ctx.lineTo(x - h*0.33, y - h*0.25); ctx.fill();
   } else {
     ctx.beginPath(); ctx.arc(x, y - h*0.62, h*0.34, 0, 7); ctx.arc(x - h*0.2, y - h*0.45, h*0.24, 0, 7); ctx.arc(x + h*0.2, y - h*0.47, h*0.25, 0, 7); ctx.fill();
@@ -861,6 +945,52 @@ function drawOtherPlane(o, x, y, s, a, dir){
   if (o.happy > 0 && L > 8){ ctx.globalAlpha = a*Math.min(1,o.happy); star(x, y - L*0.45 - (2.2-o.happy)*L*0.2, L*0.09, '#ffd84a'); }
   ctx.globalAlpha = 1;
 }
+function drawWave(w, x, y, s, a){
+  const L = 7*s; if (L < 1.5) return;
+  const k = (Math.sin(T*1.6 + w.ph) + 1)/2;
+  ctx.globalAlpha = a*(0.35 + 0.5*k); ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(1, L*0.12); ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(x - L, y); ctx.quadraticCurveTo(x - L*0.5, y - L*0.25*k, x, y); ctx.quadraticCurveTo(x + L*0.5, y + L*0.2*k, x + L, y); ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+function drawBoat(o, x, y, s, a, dir){
+  const L = 13*s; if (L < 2){ ctx.globalAlpha = a; ctx.fillStyle = '#fff'; ctx.fillRect(x-1.5, y-2, 3, 2); ctx.globalAlpha = 1; return; }
+  ctx.save(); ctx.translate(x, y + Math.sin(o.t*2)*L*0.015); ctx.scale(dir, 1); ctx.rotate(Math.sin(o.t*1.7)*0.04); ctx.globalAlpha = a;
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = Math.max(1, L*0.035); ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-L*0.42, L*0.03); ctx.quadraticCurveTo(-L*0.8, L*0.06, -L*1.25, L*0.01); ctx.stroke();
+  ctx.fillStyle = o.hull; ctx.beginPath(); ctx.moveTo(-L*0.45, -L*0.12); ctx.lineTo(L*0.52, -L*0.12); ctx.lineTo(L*0.36, L*0.04); ctx.lineTo(-L*0.38, L*0.04); ctx.fill();
+  ctx.fillStyle = 'rgba(0,0,0,0.15)'; ctx.fillRect(-L*0.42, -L*0.05, L*0.88, L*0.035);
+  ctx.fillStyle = '#7a5230'; ctx.fillRect(-L*0.02, -L*0.78, L*0.035, L*0.66);
+  ctx.fillStyle = o.sail; ctx.beginPath(); ctx.moveTo(L*0.03, -L*0.75); ctx.lineTo(L*0.4, -L*0.17); ctx.lineTo(L*0.03, -L*0.17); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-L*0.03, -L*0.62); ctx.lineTo(-L*0.33, -L*0.17); ctx.lineTo(-L*0.03, -L*0.17); ctx.fill();
+  ctx.fillStyle = '#ff5a5a'; ctx.beginPath(); ctx.moveTo(0, -L*0.78); ctx.lineTo(L*0.12, -L*0.74); ctx.lineTo(0, -L*0.7); ctx.fill();
+  addLight(0, -L*0.8, L*0.12, '255,255,230', a);
+  ctx.restore();
+  if (o.happy > 0 && L > 8){ ctx.globalAlpha = a*Math.min(1,o.happy); heart(x, y - L*0.95 - (2.2-o.happy)*L*0.3, L*0.08, '#ff4f7b'); }
+  ctx.globalAlpha = 1;
+}
+function drawWhale(o, x, y, s, a, dir){
+  const L = 15*s; if (L < 2){ ctx.globalAlpha = a; ctx.fillStyle = o.c; ctx.fillRect(x-2, y-1, 4, 1.5); ctx.globalAlpha = 1; return; }
+  const surf = 0.5 + 0.5*Math.sin(o.t*0.8);
+  ctx.save(); ctx.translate(x, y); ctx.scale(dir, 1); ctx.globalAlpha = a;
+  ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = Math.max(1, L*0.03);
+  ctx.beginPath(); ctx.ellipse(0, 0, L*0.62, L*0.05, 0, 0, 7); ctx.stroke();
+  ctx.fillStyle = o.c; ctx.beginPath(); ctx.ellipse(0, 0, L*0.5, L*0.17*(0.45 + surf*0.55), 0, Math.PI, 0); ctx.fill();
+  ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(L*0.3, -L*0.045*(0.45+surf*0.55), Math.max(1, L*0.022), 0, 7); ctx.fill();
+  if (surf < 0.4){ // tail flukes
+    const ty = -L*0.12*(0.4 - surf)*4;
+    ctx.fillStyle = o.c; ctx.beginPath(); ctx.moveTo(-L*0.52, 0); ctx.lineTo(-L*0.6, ty); ctx.quadraticCurveTo(-L*0.72, ty - L*0.1, -L*0.82, ty - L*0.05); ctx.quadraticCurveTo(-L*0.66, ty, -L*0.6, ty + L*0.02);
+    ctx.quadraticCurveTo(-L*0.55, ty - L*0.12, -L*0.42, ty - L*0.12); ctx.lineTo(-L*0.48, 0); ctx.fill();
+  }
+  const spouting = o.happy > 0 || (o.t % 7) < 1.3;
+  if (spouting && surf > 0.3){
+    ctx.fillStyle = 'rgba(235,248,255,0.9)';
+    for (let k=0;k<9;k++){ const t2 = (T*2 + k/9) % 1, a2 = (k/9 - 0.5)*1.3;
+      ctx.beginPath(); ctx.arc(L*0.2 + Math.sin(a2)*t2*L*0.22, -L*0.12 - Math.cos(a2)*t2*L*0.42 + t2*t2*L*0.2, Math.max(1, L*0.035*(1 - t2*0.5)), 0, 7); ctx.fill(); }
+  }
+  ctx.restore();
+  if (o.happy > 0 && L > 8){ ctx.globalAlpha = a*Math.min(1,o.happy); heart(x, y - L*0.6 - (2.2-o.happy)*L*0.3, L*0.08, '#ff4f7b'); }
+  ctx.globalAlpha = 1;
+}
 function drawBalloon(o, x, y, s, a){
   const R = 9*s; if (R < 1.5){ ctx.globalAlpha=a; ctx.fillStyle=o.set[0]; ctx.beginPath(); ctx.arc(x,y,1.5,0,7); ctx.fill(); ctx.globalAlpha=1; return; }
   ctx.globalAlpha = a;
@@ -906,13 +1036,17 @@ function drawPlayer(x, y, s){
     addLight(-tipX, tipY, 0.8, '255,50,50'); addLight(tipX, tipY, 0.8, '60,255,90');
     if (T % 1.2 < 0.12) addLight(0, -0.9, 1.4, '255,255,255');      // strobe
     if (P.gear) addLight(0, 0.5, 1.5, '255,255,220', 0.8);         // landing light
-    if (P.kind === 'jet' && P.throttle > 0.05) addLight(0, 0.12, 1.2*P.throttle + 0.4, '255,150,50');
+    if (P.kind === 'jet' && P.throttle*rpm > 0.05) addLight(0, 0.12, 1.2*P.throttle*rpm + 0.4, '255,150,50');
   }
   const tilt = clamp((P.pitch - cam.pitch)*3, -1.2, 1.2); // how much top/bottom we see
   if (P.kind === 'jet'){ drawJetBody(c, dark, light, tilt); ctx.restore(); return; }
   if (P.kind === 'heli'){ drawHeliBody(c, dark, light, tilt); ctx.restore(); return; }
-  // propeller blur halo (behind)
-  ctx.fillStyle = 'rgba(90,90,90,0.22)'; ctx.beginPath(); ctx.arc(0, 0.05, 1.55, 0, 7); ctx.fill();
+  // propeller: blur disc when running, visible blades when slow
+  if (rpm > 0.4){ ctx.fillStyle = `rgba(90,90,90,${0.22*Math.min(1,(rpm-0.4)/0.4)})`; ctx.beginPath(); ctx.arc(0, 0.05, 1.55, 0, 7); ctx.fill(); }
+  if (rpm < 0.8){
+    ctx.strokeStyle = `rgba(45,45,45,${1 - Math.max(0,(rpm-0.4)/0.4)})`; ctx.lineWidth = 0.18; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(Math.cos(propA)*1.5, 0.05 + Math.sin(propA)*1.5); ctx.lineTo(-Math.cos(propA)*1.5, 0.05 - Math.sin(propA)*1.5); ctx.stroke();
+  }
   // wheels
   if (gearAnim > 0.02){
     ctx.save(); ctx.translate(0, 0.3); ctx.scale(1, gearAnim); ctx.translate(0, -0.3);
@@ -973,7 +1107,7 @@ function drawJetBody(c, dark, light, tilt){
   // engine nozzle + afterburner flame
   ctx.fillStyle = '#3a3f48'; ctx.beginPath(); ctx.arc(0, 0.12, 0.5, 0, 7); ctx.fill();
   ctx.fillStyle = '#1e2229'; ctx.beginPath(); ctx.arc(0, 0.12, 0.36, 0, 7); ctx.fill();
-  const fl = P.throttle*(0.85 + Math.random()*0.3);
+  const fl = P.throttle*rpm*(0.85 + Math.random()*0.3);
   if (fl > 0.05){
     const fg = ctx.createRadialGradient(0, 0.12, 0, 0, 0.12, 0.35 + fl*0.55);
     fg.addColorStop(0, 'rgba(255,255,220,1)'); fg.addColorStop(0.35, 'rgba(255,200,60,0.95)'); fg.addColorStop(0.7, 'rgba(255,110,30,0.6)'); fg.addColorStop(1, 'rgba(255,80,20,0)');
@@ -981,7 +1115,7 @@ function drawJetBody(c, dark, light, tilt){
   }
 }
 function drawHeliBody(c, dark, light, tilt){
-  const spin = T*28;
+  const spin = rotorA;
   // skids
   ctx.strokeStyle = '#3a3f48'; ctx.lineWidth = 0.13; ctx.lineCap = 'round';
   ctx.beginPath(); ctx.moveTo(-0.7, 0.75); ctx.lineTo(-1.15, 1.3); ctx.moveTo(0.7, 0.75); ctx.lineTo(1.15, 1.3); ctx.stroke();
@@ -998,12 +1132,12 @@ function drawHeliBody(c, dark, light, tilt){
   const by = 1.1 + tilt*0.4;
   ctx.fillStyle = c; ctx.beginPath(); ctx.moveTo(-0.32, 0.4); ctx.lineTo(0.32, 0.4); ctx.lineTo(0.16, by); ctx.lineTo(-0.16, by); ctx.closePath(); ctx.fill();
   ctx.fillStyle = dark; ctx.beginPath(); ctx.moveTo(-0.08, by); ctx.lineTo(0.08, by); ctx.lineTo(0.05, by-0.9); ctx.lineTo(-0.05, by-0.9); ctx.fill();
-  ctx.fillStyle = 'rgba(80,80,80,0.3)'; ctx.beginPath(); ctx.ellipse(0.28, by-0.15, 0.08, 0.6, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = `rgba(80,80,80,${0.3*rpm})`; ctx.beginPath(); ctx.ellipse(0.28, by-0.15, 0.08, 0.6, 0, 0, 7); ctx.fill();
   ctx.strokeStyle = '#444'; ctx.lineWidth = 0.08;
   ctx.beginPath(); const ta = spin*1.7; ctx.moveTo(0.28, by-0.15 - Math.cos(ta)*0.55); ctx.lineTo(0.28, by-0.15 + Math.cos(ta)*0.55); ctx.stroke();
   // mast + main rotor
   ctx.fillStyle = '#3a3f48'; ctx.fillRect(-0.09, -1.35, 0.18, 0.5);
-  ctx.fillStyle = 'rgba(90,90,90,0.18)'; ctx.beginPath(); ctx.ellipse(0, -1.35, 5.4, 0.38, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = `rgba(90,90,90,${0.18*rpm})`; ctx.beginPath(); ctx.ellipse(0, -1.35, 5.4, 0.38, 0, 0, 7); ctx.fill();
   ctx.strokeStyle = 'rgba(40,40,40,0.85)'; ctx.lineWidth = 0.16;
   for (const off of [0, Math.PI/2]){
     const a = spin + off, bx = Math.cos(a)*5.4, byy = Math.sin(a)*0.38;
@@ -1058,6 +1192,23 @@ function drawGear(){
   ctx.fillStyle = '#2b2b2b'; ctx.beginPath(); ctx.arc(x, wy, 9*u, 0, 7); ctx.fill();
   ctx.fillStyle = '#bfc6cf'; ctx.beginPath(); ctx.arc(x, wy, 3.5*u, 0, 7); ctx.fill();
 }
+function drawEngineBtn(){
+  if (state !== 'fly') return;
+  const b = engGeom(), r = b.r*(1 + Math.sin(engPop*Math.PI)*0.18);
+  const hint = !P.engine && P.onGround && resetT > 1.2;
+  if (hint){ const p = (Math.sin(T*5)+1)/2; ctx.fillStyle = `rgba(255,255,255,${0.25+p*0.45})`; ctx.beginPath(); ctx.arc(b.x, b.y, r*(1.2+p*0.25), 0, 7); ctx.fill(); }
+  ctx.fillStyle = 'rgba(0,0,0,0.2)'; ctx.beginPath(); ctx.arc(b.x, b.y + r*0.08, r, 0, 7); ctx.fill();
+  ctx.fillStyle = P.engine ? '#5ccf5c' : '#9aa3b0'; ctx.beginPath(); ctx.arc(b.x, b.y, r, 0, 7); ctx.fill();
+  // spinning propeller icon
+  ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(engA);
+  ctx.fillStyle = '#ffffff';
+  for (let k=0;k<3;k++){ ctx.rotate(Math.PI*2/3); ctx.beginPath(); ctx.ellipse(0, -r*0.36, r*0.14, r*0.34, 0, 0, 7); ctx.fill(); }
+  ctx.restore();
+  ctx.fillStyle = '#3a3f48'; ctx.beginPath(); ctx.arc(b.x, b.y, r*0.15, 0, 7); ctx.fill();
+  // little on/off light
+  ctx.fillStyle = P.engine ? '#b6ff8a' : '#ff5a4a'; ctx.beginPath(); ctx.arc(b.x + r*0.62, b.y - r*0.62, r*0.16, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(1.5, r*0.05); ctx.stroke();
+}
 function drawPicker(){
   if (pickShow <= 0) return;
   const e = pickShow*pickShow*(3-2*pickShow);
@@ -1081,6 +1232,17 @@ function drawWorld(){
   const big = Math.hypot(W,H)*1.2;
   const hy = F*Math.tan(cam.pitch);
   drawSkyAndGround(hy, big);
+  // beach + sea: big ground polygons bounded by the coastline
+  {
+    const x0 = cam.x - 3000, x1 = cam.x + 3000, line = [];
+    for (let x = x0; x <= x1; x += 60) line.push([x, coastZ(x)]);
+    const farZ = Math.max(cam.z, coastZ(cam.x)) + 60000;
+    const area = off => [[cam.x - 60000, coastZ(x0) + off], ...line.map(([x,z]) => [x, z + off]), [cam.x + 60000, coastZ(x1) + off], [cam.x + 60000, farZ], [cam.x - 60000, farZ]];
+    fillGround(area(-BEACH), '#efd99a', 1);
+    const sg = ctx.createLinearGradient(0, hy, 0, hy + H*0.9);
+    sg.addColorStop(0, '#a9d8ee'); sg.addColorStop(0.18, '#4aa7dd'); sg.addColorStop(1, '#1d6fb6');
+    fillGround(area(0), sg, 1);
+  }
 
   // gather ground cells
   const ci = Math.round(cam.x/CELL), cj = Math.round(cam.z/CELL);
@@ -1094,6 +1256,10 @@ function drawWorld(){
     const d = cellData(i,j);
     if (d.patch){ const dd = Math.hypot(d.patch.x-cam.x, d.patch.z-cam.z); flats.push({d:dd, pts:d.patch.pts, c:d.patch.c, a:fogA(dd)*0.95}); }
     if (d.pond){ const dd = Math.hypot(d.pond.x-cam.x, d.pond.z-cam.z); flats.push({d:dd, pts:d.pond.pts, c:'#5fb3e8', a:fogA(dd)}); }
+    if (d.island){ const dd = Math.hypot(d.island.x-cam.x, d.island.z-cam.z), a = Math.max(0.15, fogA(dd));
+      flats.push({d:dd+0.1, pts:d.island.sand, c:'#efd99a', a}); flats.push({d:dd, pts:d.island.grass, c:'#7cc35b', a}); }
+    for (const w of d.waves){ toCam(w.x,0,w.z,c); if (c.z < 3 || Math.abs(c.x) > c.z*1.3+20) continue;
+      const s = F/c.z; bills.push({z:c.z, k:'wave', o:w, x:s*c.x, y:-s*c.y, s, a:fogA(Math.hypot(w.x-cam.x,w.z-cam.z))}); }
     for (const t of d.trees){ toCam(t.x,0,t.z,c); if (c.z < 2 || Math.abs(c.x) > c.z*1.3+20) continue;
       const s = F/c.z; bills.push({z:c.z, k:'tree', o:t, x:s*c.x, y:-s*c.y, s, a:fogA(Math.hypot(t.x-cam.x,t.z-cam.z))}); }
     for (const h of d.houses){ toCam(h.x,0,h.z,c); if (c.z < 3 || Math.abs(c.x) > c.z*1.3+20) continue;
@@ -1148,7 +1314,7 @@ function drawWorld(){
     if (c.z < (o.type==='cloud' ? 3 : 2) || Math.abs(c.x) > c.z*1.4 + pad) continue;
     const s = F/c.z;
     const b = {z:c.z, k:o.type, o, x:s*c.x, y:-s*c.y, s, a};
-    if (o.type === 'plane'){ const c2 = toCam(o.x+o.vx, o.y, o.z+o.vz, {}); b.dir = (c2.x/Math.max(c2.z,1) - c.x/c.z) >= 0 ? 1 : -1; }
+    if (o.type === 'plane' || o.sea){ const c2 = toCam(o.x+o.vx, o.y, o.z+o.vz, {}); b.dir = (c2.x/Math.max(c2.z,1) - c.x/c.z) >= 0 ? 1 : -1; }
     bills.push(b);
   }
   // crash poof (world-anchored)
@@ -1167,6 +1333,9 @@ function drawWorld(){
       case 'bird': drawBird(b.o, b.m, b.x, b.y, b.s, b.a); break;
       case 'plane': drawOtherPlane(b.o, b.x, b.y, b.s, b.a, b.dir); break;
       case 'balloon': drawBalloon(b.o, b.x, b.y, b.s, b.a); break;
+      case 'wave': drawWave(b.o, b.x, b.y, b.s, b.a); break;
+      case 'boat': drawBoat(b.o, b.x, b.y, b.s, b.a, b.dir); break;
+      case 'whale': drawWhale(b.o, b.x, b.y, b.s, b.a, b.dir); break;
       case 'poof': drawPoof(b.x, b.y, b.s); break;
       case 'me': drawPlayer(b.x, b.y, b.s); break;
     }
@@ -1177,8 +1346,17 @@ function drawPoof(x, y, s){
   ctx.globalAlpha = fadeOut;
   const R = (3 + k*6)*s;
   const puffs = [[0,0,1],[-0.8,0.2,0.7],[0.8,0.25,0.75],[-0.4,-0.6,0.7],[0.45,-0.55,0.65],[0,0.5,0.6]];
-  ctx.fillStyle = '#bfc6cf'; for (const [dx,dy,r] of puffs){ ctx.beginPath(); ctx.arc(x+dx*R, y+dy*R+R*0.06, r*R*0.6, 0, 7); ctx.fill(); }
-  ctx.fillStyle = '#f3f5f8'; for (const [dx,dy,r] of puffs){ ctx.beginPath(); ctx.arc(x+dx*R, y+dy*R, r*R*0.56, 0, 7); ctx.fill(); }
+  const wet = crashKind === 'splash';
+  if (wet){ // water spray shooting up and falling back
+    ctx.fillStyle = '#d9f1ff';
+    for (let k=0;k<16;k++){
+      const a2 = (k/15 - 0.5)*1.6, pr = clamp(t/1.2, 0, 1), sp = R*(1.4 + (k%3)*0.35);
+      const dx = Math.sin(a2)*sp*pr, dy = -Math.cos(a2)*sp*pr*1.6 + pr*pr*sp*1.2;
+      ctx.beginPath(); ctx.arc(x + dx, y - R*0.3 + dy, R*(0.13 - pr*0.05), 0, 7); ctx.fill();
+    }
+  }
+  ctx.fillStyle = wet ? '#7fc4ec' : '#bfc6cf'; for (const [dx,dy,r] of puffs){ ctx.beginPath(); ctx.arc(x+dx*R, y+dy*R+R*0.06, r*R*0.6, 0, 7); ctx.fill(); }
+  ctx.fillStyle = wet ? '#eaf8ff' : '#f3f5f8'; for (const [dx,dy,r] of puffs){ ctx.beginPath(); ctx.arc(x+dx*R, y+dy*R, r*R*0.56, 0, 7); ctx.fill(); }
   // little plane bouncing out of the puff
   const bounce = Math.abs(Math.sin(t*6))*R*0.5*(1-k*0.5);
   ctx.save(); ctx.translate(x, y - R*0.2 - bounce); ctx.rotate(Math.sin(t*9)*0.4); ctx.scale(s*0.7, s*0.7);
@@ -1195,7 +1373,7 @@ function drawPoof(x, y, s){
 // ---------- Drawing: controls & HUD ----------
 function drawGas(){
   const g = gasGeom(), tw = g.gw*0.42;
-  const hint = state==='fly' && P.onGround && P.throttle < 0.12 && resetT > 1.2 && P.kind !== 'heli';
+  const hint = state==='fly' && P.onGround && P.throttle < 0.12 && resetT > 1.2 && P.kind !== 'heli' && rpm > 0.9;
   ctx.fillStyle = 'rgba(255,255,255,0.28)'; roundRect(g.cx - g.gw*0.55, g.top - g.gw*0.55, g.gw*1.1, g.bot - g.top + g.gw*1.1, g.gw*0.3); ctx.fill();
   ctx.fillStyle = 'rgba(30,40,60,0.45)'; roundRect(g.cx - tw/2, g.top, tw, g.bot - g.top, tw/2); ctx.fill();
   const ky = g.bot - P.throttle*(g.bot - g.top);
@@ -1249,7 +1427,7 @@ function drawYoke(){
   ctx.fillStyle = paint(); ctx.beginPath(); ctx.arc(0, R*0.08, R*0.11, 0, 7); ctx.fill();
   ctx.restore();
   // "pull up" hint once fast enough on the runway
-  if (state==='fly' && P.onGround && stick.y < 0.15 && (P.kind==='heli' ? resetT > 1.2 : P.v > V().takeoff)){
+  if (state==='fly' && P.onGround && stick.y < 0.15 && (P.kind==='heli' ? resetT > 1.2 && rpm > 0.85 : P.v > V().takeoff)){
     const b = Math.sin(T*6)*R*0.08, ay = by - R*1.25 - b;
     const dir = UP_CLIMBS ? -1 : 1, ay2 = ay; // arrow sits above the yoke, pointing the way to drag
     ctx.fillStyle = 'rgba(255,255,255,0.92)'; ctx.beginPath();
@@ -1307,7 +1485,7 @@ function render(){
   drawLights();
   if (whiteout > 0){ const wc = mix3([255,255,255], [150,165,210], LIGHT.night); ctx.fillStyle = `rgba(${wc[0]|0},${wc[1]|0},${wc[2]|0},${Math.min(0.85, whiteout)})`; ctx.fillRect(0,0,W,H); }
   if (flash > 0){ ctx.fillStyle = `rgba(255,240,170,${flash*0.45})`; ctx.fillRect(0,0,W,H); }
-  drawYoke(); drawGas(); drawGear(); drawSkyBtn(); drawPicker(); drawHUD(); drawParts();
+  drawYoke(); drawGas(); drawGear(); drawEngineBtn(); drawSkyBtn(); drawPicker(); drawHUD(); drawParts();
   if (fade > 0){ ctx.fillStyle = `rgba(255,255,255,${fade})`; ctx.fillRect(0,0,W,H); }
 }
 

@@ -80,9 +80,15 @@ const paint = () => PAINTS[save.level % PAINTS.length];
 
 // ---------- Audio (all synthesized) ----------
 let AC = null, master = null, eng = null, noiseBuf = null;
+// iPad/iPhone: let game sound play even when the device is on Silent (iOS 17+)
+try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch(e){}
+function unlockBlip(){ // a silent sound played inside the tap wakes up iOS audio
+  try { const b = AC.createBuffer(1, 1, 22050), s = AC.createBufferSource(); s.buffer = b; s.connect(AC.destination); s.start(0); } catch(e){}
+}
 function audioInit(){
-  if (AC){ if (AC.state !== 'running') AC.resume(); return; }
+  if (AC){ if (AC.state !== 'running'){ AC.resume().catch(()=>{}); unlockBlip(); } return; }
   try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch(e){ return; }
+  unlockBlip(); if (AC.state !== 'running') AC.resume().catch(()=>{});
   master = AC.createGain(); master.gain.value = 0.8; master.connect(AC.destination);
   // engine: two buzzy oscillators through a lowpass, with a "putt-putt" wobble
   const o1 = AC.createOscillator(), o2 = AC.createOscillator(), lp = AC.createBiquadFilter(), g = AC.createGain();
@@ -96,7 +102,9 @@ function audioInit(){
   noiseBuf = AC.createBuffer(1, AC.sampleRate, AC.sampleRate);
   const d = noiseBuf.getChannelData(0); for (let i=0;i<d.length;i++) d[i]=Math.random()*2-1;
 }
-document.addEventListener('visibilitychange', () => { if (AC){ document.hidden ? AC.suspend() : AC.resume(); } });
+document.addEventListener('visibilitychange', () => { if (AC){ document.hidden ? AC.suspend() : AC.resume().catch(()=>{}); } });
+// iOS only allows sound to start when a finger LIFTS, so try again on every release
+for (const ev of ['pointerup','touchend','click']) document.addEventListener(ev, audioInit, {passive:true});
 function tone(type,f0,f1,dur,vol,delay=0){
   if (!AC) return; const t = AC.currentTime + delay;
   const o = AC.createOscillator(), g = AC.createGain();

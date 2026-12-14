@@ -36,6 +36,7 @@ const VEHICLES = {
   heli: {vmax:32, climb:14}   // helicopter: gas = forward speed, yoke up/down = up/down
 };
 const KINDS = ['prop','jet','heli'];
+const FUEL_MINUTES = {prop:4, heli:3, jet:2.5};   // how long a full tank lasts at full gas (longer at low gas)
 const HARD_LANDING = 11;  // sink rate that counts as a crash (bigger = more forgiving)
 const STARS_PER_PAINT = 10;
 // Day/night cycle, in seconds of play: day -> sunset -> night -> sunrise -> day ...
@@ -155,6 +156,12 @@ const SFX = {
   splash(){ noise(1.0,0.5,1400,180,0.5); tone('sine',700,180,0.35,0.2); tone('sine',500,900,0.12,0.12,0.55); tone('sine',400,800,0.12,0.1,0.8); },
   horn(){ tone('sawtooth',196,196,0.55,0.07); tone('sawtooth',247,247,0.55,0.05); },
   whale(){ noise(0.7,0.3,300,2600,0.6); tone('sine',240,420,0.7,0.14,0.35); tone('sine',420,300,0.6,0.1,1.0); },
+  honk(){ tone('square',440,440,0.12,0.06); tone('square',554,554,0.16,0.06,0.16); },
+  glug(){ tone('sine',230,110,0.15,0.16); },
+  full(){ [660,880,1100,1320].forEach((f,i) => tone('triangle',f,f,0.22,0.12,i*0.09)); },
+  sputter(){ for (let k=0;k<6;k++) noise(0.06,0.3,500,200,1,k*0.14 + Math.random()*0.05); tone('sawtooth',90,28,1.0,0.05,0.8); },
+  radio(){ [1200,900,1200,900].forEach((f,i) => tone('square',f,f,0.05,0.035,i*0.08)); },
+  lowfuel(){ tone('sine',880,880,0.1,0.06); tone('sine',660,660,0.14,0.06,0.15); },
   pick_prop(){ for (let k=0;k<4;k++) tone('square',120,90,0.06,0.07,k*0.08); },
   pick_jet(){ noise(0.7,0.3,400,3200,1.2); tone('sawtooth',180,520,0.5,0.04); },
   pick_heli(){ for (let k=0;k<5;k++) noise(0.07,0.35,320,200,1.5,k*0.11); }
@@ -280,12 +287,13 @@ function drawNightSky(hy){
 const START = {x:0, z:-235};
 const P = {x:0,y:0,z:0,yaw:0,pitch:0,roll:0,v:0,vy:0,onGround:true,throttle:0,kind:save.kind,gear:true,engine:false};
 let gearAnim = 1, gearShake = 0, gearWarnT = 0;
-let rpm = 0, propA = 0, rotorA = 0, engA = 0, engPop = 0;   // engine spin-up (0 = off, 1 = running)
+let rpm = 0, propA = 0, rotorA = 0, engA = 0, engPop = 0;
+let fuel = 1, fuelShake = 0, tankShake = 0, lowFuelT = 0, glugT = 0, truck = null, tanker = null, stillT = 0;   // engine spin-up (0 = off, 1 = running)
 const V = () => VEHICLES[P.kind];
 let state = 'fly', crashT = 0, crashAt = null, fade = 0, resetT = 0, T = 0;
 function resetPlane(){
   Object.assign(P,{x:START.x,y:0,z:START.z,yaw:0,pitch:0,roll:0,v:0,vy:0,onGround:true,throttle:0,kind:save.kind,gear:true,engine:false});
-  gearAnim = 1; rpm = 0;
+  gearAnim = 1; rpm = 0; fuel = 1; truck = null; tanker = null; stillT = 0;
   cam.yaw = 0; cam.pitch = -0.07; cam.roll = 0; placeCam(1);
   resetT = 0;
 }
@@ -361,7 +369,11 @@ const gearOn = () => state==='fly' && P.kind !== 'heli';
 function leftBtnGeom(){ const {R, bx, by} = yokeGeom(); const r = clamp(Math.min(W,H)*0.07, 28, 46); return {r, bx, y: by - R*1.75 - r*0.2}; }
 function gearGeom(){ const g = leftBtnGeom(); return {r: g.r, x: g.bx - g.r*1.25, y: g.y}; }
 function engGeom(){ const g = leftBtnGeom(); return {r: g.r, x: g.bx + g.r*1.25, y: g.y}; }
+// second row, above: fuel gauge (left) + call-the-tanker button (right)
+function fuelGeom(){ const g = leftBtnGeom(); return {r: g.r, x: g.bx - g.r*1.25, y: g.y - g.r*2.45}; }
+function tankBtnGeom(){ const g = leftBtnGeom(); return {r: g.r, x: g.bx + g.r*1.25, y: g.y - g.r*2.45}; }
 function toggleEngine(){
+  if (!P.engine && fuel <= 0){ SFX.nope(); fuelShake = 1; return; }   // empty tank: no start
   P.engine = !P.engine;
   P.engine ? SFX.engine_on() : SFX.engine_off();
   engPop = 1;
@@ -376,6 +388,8 @@ cv.addEventListener('pointerdown', e => {
   if (state==='fly'){ const b = skyBtnGeom(); if (Math.hypot(e.clientX-b.x, e.clientY-b.y) < b.r*1.2){ toggleDayNight(); return; } }
   if (gearOn()){ const b = gearGeom(); if (Math.hypot(e.clientX-b.x, e.clientY-b.y) < b.r*1.2){ toggleGear(); return; } }
   if (state==='fly'){ const b = engGeom(); if (Math.hypot(e.clientX-b.x, e.clientY-b.y) < b.r*1.2){ toggleEngine(); return; } }
+  if (state==='fly'){ const b = tankBtnGeom(); if (Math.hypot(e.clientX-b.x, e.clientY-b.y) < b.r*1.2){ callTanker(); return; } }
+  if (state==='fly'){ const b = fuelGeom(); if (Math.hypot(e.clientX-b.x, e.clientY-b.y) < b.r*1.1){ fuelShake = 1; return; } }
   if (pickShow > 0.5){
     for (const b of pickerGeom()) if (Math.hypot(e.clientX-b.x, e.clientY-b.y) < b.r*1.15){ choose(b.kind); return; }
   }
@@ -620,7 +634,111 @@ function doCrash(kind){
 }
 
 // ---------- Update ----------
+// ---------- Fuel ----------
+function burnFuel(dt){
+  if (state !== 'fly' || !P.engine) return;
+  const filling = (truck && truck.phase === 'fill') || (tanker && tanker.phase === 'dock');
+  if (filling) return;
+  fuel -= dt * (0.4 + 0.6*P.throttle) / (FUEL_MINUTES[P.kind]*60);
+  if (fuel <= 0){ fuel = 0; P.engine = false; SFX.sputter(); fuelShake = 1; }
+  if (fuel < 0.2 && fuel > 0){ lowFuelT -= dt; if (lowFuelT <= 0){ SFX.lowfuel(); lowFuelT = 3; } } else lowFuelT = 0;
+}
+function addFuel(dt){
+  fuel = Math.min(1, fuel + dt/3);
+  glugT -= dt; if (glugT <= 0){ SFX.glug(); glugT = 0.3; }
+}
+// Fuel truck (or fuel boat on an island) drives up whenever he's stopped on land and not full
+function spawnTruck(){
+  const fx = Math.sin(P.yaw), fz = Math.cos(P.yaw), rx = Math.cos(P.yaw), rz = -Math.sin(P.yaw);
+  const isl = islandAt(P.x, P.z);
+  let park, from;
+  if (isl){
+    let dx = P.x + fx*60 + rx*30 - isl.x, dz = P.z + fz*60 + rz*30 - isl.z, d = Math.hypot(dx, dz);   // shore ahead-right, where the camera can see it
+    if (d < 1){ dx = rx; dz = rz; d = 1; }
+    dx /= d; dz /= d;
+    park = {x: isl.x + dx*isl.r*1.1, z: isl.z + dz*isl.r*1.1};
+    from = {x: isl.x + dx*(isl.r + 70), z: isl.z + dz*(isl.r + 70)};
+  } else {
+    let side = 1;
+    for (const sd of [1, -1]){ side = sd; if (!isWater(P.x + rx*sd*10, P.z + rz*sd*10) && !isWater(P.x + rx*sd*50 - fx*20, P.z + rz*sd*50 - fz*20)) break; }
+    park = {x: P.x + rx*side*10, z: P.z + rz*side*10};
+    from = {x: P.x + rx*side*50 - fx*20, z: P.z + rz*side*50 - fz*20};
+  }
+  truck = {boat: !!isl, x: from.x, z: from.z, park, from, phase:'arrive', t:0, dir:1, vx:0, vz:0, done:0};
+}
+function truckGo(tx, tz, sp, dt){
+  const dx = tx - truck.x, dz = tz - truck.z, d = Math.hypot(dx, dz);
+  if (d < 0.01) return 0;
+  const st = Math.min(d, sp*dt); truck.vx = dx/d; truck.vz = dz/d;
+  truck.x += truck.vx*st; truck.z += truck.vz*st;
+  return d - st;
+}
+function updateTruck(dt){
+  const stopped = state==='fly' && P.onGround && P.v < 1.5 && !isWater(P.x, P.z);
+  stillT = stopped ? stillT + dt : 0;
+  if (!truck && stopped && stillT > 0.7 && fuel < 0.98){ spawnTruck(); setTimeout(SFX.honk, 200); }
+  if (!truck) return;
+  truck.t += dt;
+  const plantedPlane = state==='fly' && P.onGround && P.v < 3;
+  if (truck.phase !== 'leave' && !plantedPlane){ truck.phase = 'leave'; }
+  if (truck.phase === 'arrive'){
+    if (truckGo(truck.park.x, truck.park.z, 20, dt) < 0.3){ truck.phase = 'fill'; SFX.honk(); }
+  } else if (truck.phase === 'fill'){
+    addFuel(dt);
+    if (fuel >= 1){ truck.done += dt; if (truck.done > 0.15 && truck.done - dt <= 0.15) SFX.full(); if (truck.done > 1){ truck.phase = 'leave'; SFX.honk(); } }
+  } else {
+    if (truckGo(truck.from.x, truck.from.z, 16, dt) < 0.5 || truck.t > 30) truck = null;
+  }
+}
+// Tanker plane: tap the button (when below half a tank) and it flies over to refuel him in the air
+function callTanker(){
+  if (state !== 'fly') return;
+  if (fuel >= 0.5 || P.onGround){ SFX.nope(); tankShake = 1; return; }
+  if (tanker && tanker.phase !== 'leave') return;
+  const fx = Math.sin(P.yaw), fz = Math.cos(P.yaw), rx = Math.cos(P.yaw), rz = -Math.sin(P.yaw);
+  tanker = {x: P.x - fx*220 + rx*90, y: P.y + 45, z: P.z - fz*220 + rz*90, yaw: P.yaw, roll: 0, phase:'arrive', t:0, conn:0, done:0, lean:0};
+  SFX.radio(); tankShake = 0.6;
+}
+function tankerPts(){
+  const fx = Math.sin(tanker.yaw), fz = Math.cos(tanker.yaw);
+  const tail = {x: tanker.x - fx*8, y: tanker.y - 1.5, z: tanker.z - fz*8};
+  const basket = {x: tail.x - fx*22, y: tail.y - 9, z: tail.z - fz*22};
+  return {tail, basket};
+}
+function updateTanker(dt){
+  if (!tanker) return;
+  tanker.t += dt;
+  const pfx = Math.sin(P.yaw), pfz = Math.cos(P.yaw);
+  if (tanker.phase !== 'leave' && (state !== 'fly' || P.onGround)){ tanker.phase = 'leave'; tanker.t = 0; }
+  let tx, ty, tz;
+  if (tanker.phase === 'leave'){
+    tanker.yaw += 0.25*dt;
+    tx = tanker.x + Math.sin(tanker.yaw)*200; ty = tanker.y + 25; tz = tanker.z + Math.cos(tanker.yaw)*200;
+  } else {
+    tx = P.x + pfx*46; ty = P.y + 13; tz = P.z + pfz*46;           // fly just ahead of & above him
+    const dy = angDiff(tanker.yaw, P.yaw); tanker.yaw += dy*Math.min(1, 2*dt); tanker.lean = lerp(tanker.lean, clamp(dy*2, -0.5, 0.5), Math.min(1, 3*dt));
+  }
+  const vP = P.v, dx = tx - tanker.x, dy = ty - tanker.y, dz = tz - tanker.z, d = Math.hypot(dx, dy, dz);
+  const cap = Math.max(vP, 15) + 35, want = Math.min(cap, d*1.6 + (tanker.phase === 'leave' ? 30 : vP));
+  if (d > 0.01){ tanker.x += dx/d*want*dt; tanker.y += dy/d*want*dt; tanker.z += dz/d*want*dt; }
+  tanker.roll = tanker.phase === 'leave' ? lerp(tanker.roll, 0.35, Math.min(1, 2*dt)) : tanker.lean;
+  if (tanker.phase !== 'leave'){
+    const {basket} = tankerPts();
+    const bd = Math.hypot(basket.x - P.x, basket.y - P.y, basket.z - P.z);
+    if (bd < 30){ tanker.conn += dt; if (tanker.conn > 0.6 && tanker.phase === 'arrive'){ tanker.phase = 'dock'; SFX.ding(); } }
+    else if (bd > 45){ tanker.conn = 0; if (tanker.phase === 'dock') tanker.phase = 'arrive'; }
+    if (tanker.phase === 'dock'){
+      addFuel(dt);
+      if (fuel >= 1){ tanker.done += dt; if (tanker.done > 0.1 && tanker.done - dt <= 0.1){ SFX.full(); const sp = worldToScreen(basket.x, basket.y, basket.z); if (sp) burst(sp, 'spark'); }
+        if (tanker.done > 0.8){ tanker.phase = 'leave'; tanker.t = 0; } }
+    }
+  } else if (tanker.t > 10) tanker = null;
+}
 function aimAssist(){
+  if (tanker && tanker.phase !== 'leave'){   // head for the fuel basket first
+    const {basket} = tankerPts(), dx = basket.x - P.x, dz = basket.z - P.z;
+    return {da: angDiff(P.yaw, Math.atan2(dx, dz)), pa: Math.atan2(basket.y - P.y, Math.hypot(dx, dz)), dy: basket.y - P.y};
+  }
   let best = null, bd = 420;
   for (const o of skyObjs){
     if (o.seen) continue;
@@ -757,12 +875,13 @@ function update(dt){
   if (state==='fly' && fade > 0 && crashT > 2.15) fade = Math.max(0, fade - dt*2.2);
   cam.cyw = Math.cos(cam.yaw); cam.syw = Math.sin(cam.yaw);
   cam.cp = Math.cos(cam.pitch); cam.sp = Math.sin(cam.pitch);
+  burnFuel(dt); updateTruck(dt); updateTanker(dt);
   updateSky(dt); updateParts(dt);
   whiteout = Math.max(0, whiteout - dt*1.3);
   gearAnim = clamp(gearAnim + (P.gear ? dt : -dt)*1.1, 0, 1);
   rpm = clamp(rpm + (P.engine && state==='fly' ? dt/1.6 : -dt/2.2), 0, 1);
   propA += rpm*45*dt; rotorA += rpm*28*dt; engA += rpm*14*dt; engPop = Math.max(0, engPop - dt*3);
-  gearShake = Math.max(0, gearShake - dt*3);
+  gearShake = Math.max(0, gearShake - dt*3); fuelShake = Math.max(0, fuelShake - dt*2.5); tankShake = Math.max(0, tankShake - dt*2.5);
   if (gearWarn()){ gearWarnT -= dt; if (gearWarnT <= 0){ SFX.beep(); gearWarnT = 0.7; } } else gearWarnT = 0;
   pickShow = clamp(pickShow + (pickerOn() ? dt*4 : -dt*5), 0, 1);
   pickPop = Math.max(0, pickPop - dt*3);
@@ -943,6 +1062,91 @@ function drawOtherPlane(o, x, y, s, a, dir){
   ctx.fillStyle = 'rgba(80,80,80,0.35)'; ctx.beginPath(); ctx.ellipse(L*0.52, 0, L*0.02, L*0.2, 0, 0, 7); ctx.fill();
   ctx.restore();
   if (o.happy > 0 && L > 8){ ctx.globalAlpha = a*Math.min(1,o.happy); star(x, y - L*0.45 - (2.2-o.happy)*L*0.2, L*0.09, '#ffd84a'); }
+  ctx.globalAlpha = 1;
+}
+function projPt(p){ const c = toCam(p.x, p.y, p.z, {}); return c.z > 1 ? {x: F*c.x/c.z, y: -F*c.y/c.z, s: F/c.z} : null; }
+function drawHose(a, b, sag, width, color){
+  const pts = [];
+  for (let k=0;k<=8;k++){ const t = k/8; const p = projPt({x: lerp(a.x,b.x,t), y: lerp(a.y,b.y,t) - Math.sin(t*Math.PI)*sag, z: lerp(a.z,b.z,t)}); if (!p) return; pts.push(p); }
+  ctx.strokeStyle = color; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(1.5, width*(pts[0].s + pts[8].s)/2);
+  ctx.beginPath(); pts.forEach((p,i) => i ? ctx.lineTo(p.x,p.y) : ctx.moveTo(p.x,p.y)); ctx.stroke();
+}
+function drawTruck(x, y, s){
+  const T_ = truck, L = 10*s; if (L < 2) return;
+  // which way is it facing on screen?
+  const c1 = toCam(T_.x, 0, T_.z, {}), c2 = toCam(T_.x + T_.vx, 0, T_.z + T_.vz, {});
+  if (c1.z > 1 && c2.z > 1){ const dd = c2.x/c2.z - c1.x/c1.z; if (Math.abs(dd) > 1e-4) T_.dir = dd > 0 ? 1 : -1; }
+  const moving = T_.phase !== 'fill';
+  ctx.save(); ctx.translate(x, y); ctx.scale(T_.dir, 1);
+  if (T_.boat){
+    const bob = Math.sin(T*2.2)*L*0.02; ctx.translate(0, bob);
+    if (moving){ ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = Math.max(1, L*0.04); ctx.beginPath(); ctx.moveTo(-L*0.45, L*0.02); ctx.quadraticCurveTo(-L*0.8, L*0.06, -L*1.2, 0); ctx.stroke(); }
+    ctx.fillStyle = '#ff8c1a'; ctx.beginPath(); ctx.moveTo(-L*0.5, -L*0.14); ctx.lineTo(L*0.55, -L*0.14); ctx.lineTo(L*0.38, L*0.04); ctx.lineTo(-L*0.42, L*0.04); ctx.fill();
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(-L*0.48, -L*0.07, L*0.95, L*0.04);
+    ctx.fillStyle = '#d7dde5'; roundRect(-L*0.42, -L*0.36, L*0.5, L*0.22, L*0.1); ctx.fill();
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(L*0.14, -L*0.42, L*0.26, L*0.28);
+    ctx.fillStyle = '#7fc4ec'; ctx.fillRect(L*0.2, -L*0.38, L*0.15, L*0.1);
+  } else {
+    // tank
+    ctx.fillStyle = '#d7dde5'; roundRect(-L*0.5, -L*0.44, L*0.66, L*0.3, L*0.14); ctx.fill();
+    ctx.fillStyle = '#ffffff'; roundRect(-L*0.46, -L*0.42, L*0.5, L*0.08, L*0.04); ctx.fill();
+    // cab
+    ctx.fillStyle = '#e84a3a'; roundRect(L*0.2, -L*0.46, L*0.32, L*0.36, L*0.06); ctx.fill();
+    ctx.fillStyle = '#9fd8ff'; roundRect(L*0.32, -L*0.42, L*0.16, L*0.13, L*0.03); ctx.fill();
+    ctx.fillStyle = '#3a3f48'; ctx.fillRect(-L*0.5, -L*0.15, L*1.02, L*0.06);
+    ctx.fillStyle = '#ffd84a'; ctx.fillRect(L*0.48, -L*0.2, L*0.05, L*0.05);
+    // wheels
+    const spin = moving ? T*8 : 0;
+    for (const wx of [-L*0.36, -L*0.12, L*0.36]){
+      ctx.fillStyle = '#222'; ctx.beginPath(); ctx.arc(wx, -L*0.07, L*0.085, 0, 7); ctx.fill();
+      ctx.strokeStyle = '#999'; ctx.lineWidth = Math.max(1, L*0.02); ctx.beginPath(); ctx.moveTo(wx + Math.cos(spin)*L*0.05, -L*0.07 + Math.sin(spin)*L*0.05); ctx.lineTo(wx - Math.cos(spin)*L*0.05, -L*0.07 - Math.sin(spin)*L*0.05); ctx.stroke();
+    }
+    addLight(L*0.52, -L*0.18, L*0.25, '255,250,210');
+  }
+  // fuel drop logo on the tank
+  ctx.fillStyle = '#2d9cdb'; ctx.beginPath(); const lx = T_.boat ? -L*0.17 : -L*0.17, ly = T_.boat ? -L*0.25 : -L*0.29, lr = L*0.06;
+  ctx.moveTo(lx, ly - lr*1.8); ctx.quadraticCurveTo(lx + lr*1.3, ly, lx, ly + lr); ctx.quadraticCurveTo(lx - lr*1.3, ly, lx, ly - lr*1.8); ctx.fill();
+  if (T_.phase !== 'leave' && T % 0.8 < 0.4) addLight(0, -L*0.47, L*0.2, '255,170,40');
+  ctx.restore();
+  if (T_.phase === 'fill') drawHose({x: T_.x, y: T_.boat ? 1.8 : 2.2, z: T_.z}, {x: P.x, y: 1.0, z: P.z}, -0.6, 0.25, '#2b2b2b');
+}
+function drawTanker(x, y, s, a){
+  const {tail, basket} = tankerPts();
+  ctx.globalAlpha = a;
+  ctx.save(); ctx.translate(x, y); ctx.rotate(tanker.roll); ctx.scale(s, s); ctx.lineJoin = 'round';
+  // engines with spinning props (behind the wing)
+  for (const ex of [-9.5, -5, 5, 9.5]){
+    ctx.fillStyle = 'rgba(90,90,90,0.25)'; ctx.beginPath(); ctx.arc(ex, 0.8, 1.7, 0, 7); ctx.fill();
+    ctx.fillStyle = '#c9d0da'; ctx.beginPath(); ctx.arc(ex, 0.8, 0.85, 0, 7); ctx.fill();
+    ctx.fillStyle = '#3a3f48'; ctx.beginPath(); ctx.arc(ex, 0.8, 0.45, 0, 7); ctx.fill();
+  }
+  // wing
+  ctx.fillStyle = '#e6eaf0'; roundRect(-14, -0.1, 28, 1.0, 0.5); ctx.fill();
+  ctx.fillStyle = '#ff8c1a'; roundRect(-14, 0.55, 28, 0.35, 0.17); ctx.fill();
+  // fuselage
+  ctx.fillStyle = '#f4f6f9'; ctx.beginPath(); ctx.arc(0, 0, 2.5, 0, 7); ctx.fill();
+  ctx.fillStyle = '#ff8c1a'; ctx.beginPath(); ctx.arc(0, 0, 2.5, 0.25, Math.PI - 0.25); ctx.fill();
+  // tail
+  ctx.fillStyle = '#e6eaf0'; ctx.beginPath(); ctx.moveTo(-0.3, -1.8); ctx.lineTo(-0.25, -6.2); ctx.lineTo(0.25, -6.2); ctx.lineTo(0.3, -1.8); ctx.fill();
+  ctx.fillStyle = '#ff8c1a'; roundRect(-4.2, -6.5, 8.4, 0.55, 0.27); ctx.fill();
+  // fuel drop on the fin
+  ctx.fillStyle = '#2d9cdb'; ctx.beginPath(); ctx.moveTo(0, -5.4); ctx.quadraticCurveTo(0.55, -4.4, 0, -4.0); ctx.quadraticCurveTo(-0.55, -4.4, 0, -5.4); ctx.fill();
+  // hose drum
+  ctx.fillStyle = '#3a3f48'; ctx.beginPath(); ctx.arc(0, 2.3, 0.55, 0, 7); ctx.fill();
+  if (T % 1 < 0.5) addLight(0, -6.3, 1.2, '255,60,60');
+  addLight(-14, 0.3, 1.0, '255,50,50'); addLight(14, 0.3, 1.0, '60,255,90');
+  ctx.restore();
+  // hose + basket (closer to us than the tanker, so drawn on top)
+  drawHose(tail, basket, 2.5, 0.35, '#3a3f48');
+  const bp = projPt(basket);
+  if (bp){
+    const br = 1.3*bp.s, glow = tanker.phase === 'dock';
+    ctx.fillStyle = glow ? '#7be07b' : '#ffd84a'; ctx.beginPath(); ctx.arc(bp.x, bp.y, br, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#3a3f48'; ctx.lineWidth = Math.max(1.5, br*0.25); ctx.stroke();
+    ctx.fillStyle = '#3a3f48'; ctx.beginPath(); ctx.arc(bp.x, bp.y, br*0.4, 0, 7); ctx.fill();
+    addLight(bp.x, bp.y, br*1.5, glow ? '120,255,120' : '255,220,80', 0.8);
+  }
   ctx.globalAlpha = 1;
 }
 function drawWave(w, x, y, s, a){
@@ -1195,7 +1399,7 @@ function drawGear(){
 function drawEngineBtn(){
   if (state !== 'fly') return;
   const b = engGeom(), r = b.r*(1 + Math.sin(engPop*Math.PI)*0.18);
-  const hint = !P.engine && P.onGround && resetT > 1.2;
+  const hint = !P.engine && P.onGround && resetT > 1.2 && fuel > 0;
   if (hint){ const p = (Math.sin(T*5)+1)/2; ctx.fillStyle = `rgba(255,255,255,${0.25+p*0.45})`; ctx.beginPath(); ctx.arc(b.x, b.y, r*(1.2+p*0.25), 0, 7); ctx.fill(); }
   ctx.fillStyle = 'rgba(0,0,0,0.2)'; ctx.beginPath(); ctx.arc(b.x, b.y + r*0.08, r, 0, 7); ctx.fill();
   ctx.fillStyle = P.engine ? '#5ccf5c' : '#9aa3b0'; ctx.beginPath(); ctx.arc(b.x, b.y, r, 0, 7); ctx.fill();
@@ -1208,6 +1412,66 @@ function drawEngineBtn(){
   // little on/off light
   ctx.fillStyle = P.engine ? '#b6ff8a' : '#ff5a4a'; ctx.beginPath(); ctx.arc(b.x + r*0.62, b.y - r*0.62, r*0.16, 0, 7); ctx.fill();
   ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(1.5, r*0.05); ctx.stroke();
+}
+function fuelDrop(x, y, r, c){
+  ctx.fillStyle = c; ctx.beginPath(); ctx.moveTo(x, y - r*1.5); ctx.quadraticCurveTo(x + r*1.15, y - r*0.1, x, y + r*0.9); ctx.quadraticCurveTo(x - r*1.15, y - r*0.1, x, y - r*1.5); ctx.fill();
+}
+function drawFuelGauge(){
+  if (state !== 'fly') return;
+  const g = fuelGeom(), r = g.r, x = g.x + Math.sin(fuelShake*30)*fuelShake*r*0.2, y = g.y;
+  const low = fuel < 0.2, filling = (truck && truck.phase === 'fill') || (tanker && tanker.phase === 'dock');
+  if (low && !filling){ const p = (Math.sin(T*6)+1)/2; ctx.fillStyle = `rgba(255,60,60,${0.25+p*0.35})`; ctx.beginPath(); ctx.arc(x, y, r*(1.15+p*0.2), 0, 7); ctx.fill(); }
+  if (filling){ const p = (Math.sin(T*8)+1)/2; ctx.fillStyle = `rgba(120,255,120,${0.3+p*0.35})`; ctx.beginPath(); ctx.arc(x, y, r*(1.15+p*0.2), 0, 7); ctx.fill(); }
+  ctx.fillStyle = 'rgba(0,0,0,0.2)'; ctx.beginPath(); ctx.arc(x, y + r*0.08, r, 0, 7); ctx.fill();
+  ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+  // coloured dial: red (empty) -> yellow -> green (full)
+  const a0 = Math.PI*0.8, a1 = Math.PI*2.2, rr = r*0.72;
+  ctx.lineWidth = r*0.2; ctx.lineCap = 'butt';
+  const segs = [[0,0.2,'#ff4a3a'],[0.2,0.45,'#ffc83a'],[0.45,1,'#5ccf5c']];
+  for (const [f0,f1,c] of segs){ ctx.strokeStyle = c; ctx.beginPath(); ctx.arc(x, y, rr, a0 + (a1-a0)*f0, a0 + (a1-a0)*f1); ctx.stroke(); }
+  // pump icon
+  ctx.fillStyle = '#3a3f48'; roundRect(x - r*0.2, y + r*0.12, r*0.28, r*0.4, r*0.05); ctx.fill();
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(x - r*0.14, y + r*0.18, r*0.16, r*0.1);
+  ctx.strokeStyle = '#3a3f48'; ctx.lineWidth = Math.max(1.5, r*0.06); ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(x + r*0.08, y + r*0.2); ctx.quadraticCurveTo(x + r*0.3, y + r*0.2, x + r*0.28, y + r*0.42); ctx.stroke();
+  // needle
+  const na = a0 + (a1-a0)*clamp(fuel, 0, 1);
+  ctx.strokeStyle = '#e84a3a'; ctx.lineWidth = Math.max(2, r*0.1);
+  ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(na)*r*0.7, y + Math.sin(na)*r*0.7); ctx.stroke();
+  ctx.fillStyle = '#3a3f48'; ctx.beginPath(); ctx.arc(x, y, r*0.12, 0, 7); ctx.fill();
+}
+function drawTankBtn(){
+  if (state !== 'fly') return;
+  const g = tankBtnGeom(), r = g.r, x = g.x + Math.sin(tankShake*30)*tankShake*r*0.2, y = g.y;
+  const ready = fuel < 0.5, busy = tanker && tanker.phase !== 'leave';
+  if (ready && !busy && !P.onGround && fuel < 0.25){ const p = (Math.sin(T*5)+1)/2; ctx.fillStyle = `rgba(255,255,255,${0.25+p*0.4})`; ctx.beginPath(); ctx.arc(x, y, r*(1.2+p*0.25), 0, 7); ctx.fill(); }
+  if (busy){ ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = r*0.1; ctx.beginPath(); ctx.arc(x, y, r*(1.1 + (T*2 % 1)*0.3), 0, 7); ctx.stroke(); }
+  ctx.fillStyle = 'rgba(0,0,0,0.2)'; ctx.beginPath(); ctx.arc(x, y + r*0.08, r, 0, 7); ctx.fill();
+  ctx.fillStyle = ready ? '#ff8c1a' : '#b9c0ca'; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+  // a fuel drop with little wings
+  const wc = ready ? '#ffffff' : '#e8ebef';
+  ctx.fillStyle = wc;
+  ctx.beginPath(); ctx.moveTo(x - r*0.12, y + r*0.05); ctx.quadraticCurveTo(x - r*0.5, y - r*0.25, x - r*0.78, y - r*0.12); ctx.quadraticCurveTo(x - r*0.5, y + r*0.1, x - r*0.12, y + r*0.2); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(x + r*0.12, y + r*0.05); ctx.quadraticCurveTo(x + r*0.5, y - r*0.25, x + r*0.78, y - r*0.12); ctx.quadraticCurveTo(x + r*0.5, y + r*0.1, x + r*0.12, y + r*0.2); ctx.fill();
+  fuelDrop(x, y + r*0.05, r*0.3, ready ? '#2d9cdb' : '#8e97a3');
+}
+function drawHomeArrow(){
+  if (state !== 'fly' || fuel >= 0.25 || P.onGround) return;
+  const rel = angDiff(P.yaw, Math.atan2(0 - P.x, 60 - P.z));
+  const sp = slotPos(0), m = Math.min(W,H), sz = clamp(m*0.07, 28, 50);
+  const x = W/2, y = sp.y + sp.s + sz*1.5;
+  const p = (Math.sin(T*5)+1)/2;
+  ctx.save(); ctx.translate(x, y);
+  ctx.fillStyle = 'rgba(0,0,0,0.2)'; ctx.beginPath(); ctx.arc(0, sz*0.08, sz*1.15, 0, 7); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.beginPath(); ctx.arc(0, 0, sz*1.15, 0, 7); ctx.fill();
+  // little runway in the middle
+  ctx.fillStyle = '#4a4e57'; ctx.fillRect(-sz*0.16, -sz*0.42, sz*0.32, sz*0.84);
+  ctx.fillStyle = '#ffffff'; for (let k=0;k<3;k++) ctx.fillRect(-sz*0.03, -sz*0.34 + k*sz*0.28, sz*0.06, sz*0.14);
+  // arrow around the edge pointing toward the airport
+  ctx.rotate(rel);
+  ctx.fillStyle = `rgb(255,${100 + p*80|0},40)`;
+  ctx.beginPath(); ctx.moveTo(0, -sz*1.75); ctx.lineTo(sz*0.5, -sz*0.95); ctx.lineTo(-sz*0.5, -sz*0.95); ctx.closePath(); ctx.fill();
+  ctx.restore();
 }
 function drawPicker(){
   if (pickShow <= 0) return;
@@ -1319,6 +1583,9 @@ function drawWorld(){
   }
   // crash poof (world-anchored)
   if (state === 'crash' && crashAt){ toCam(crashAt.x, crashAt.y, crashAt.z, c); if (c.z > 1){ const s = F/c.z; bills.push({z:c.z, k:'poof', x:s*c.x, y:-s*c.y, s}); } }
+  // fuel truck / boat and tanker plane
+  if (truck){ toCam(truck.x, 0, truck.z, c); if (c.z > 1.5){ const s = F/c.z; bills.push({z:c.z, k:'truck', x:s*c.x, y:-s*c.y, s, a:1}); } }
+  if (tanker){ toCam(tanker.x, tanker.y, tanker.z, c); if (c.z > 2){ const s = F/c.z; bills.push({z:c.z, k:'tanker', x:s*c.x, y:-s*c.y, s, a: clamp((1700 - c.z)/400, 0, 1)}); } }
   // player
   if (state === 'fly'){ toCam(P.x, P.y + 0.9, P.z, c); if (c.z > 1){ const s = F/c.z; bills.push({z:c.z, k:'me', x:s*c.x, y:-s*c.y, s}); } }
 
@@ -1334,6 +1601,8 @@ function drawWorld(){
       case 'plane': drawOtherPlane(b.o, b.x, b.y, b.s, b.a, b.dir); break;
       case 'balloon': drawBalloon(b.o, b.x, b.y, b.s, b.a); break;
       case 'wave': drawWave(b.o, b.x, b.y, b.s, b.a); break;
+      case 'truck': drawTruck(b.x, b.y, b.s); break;
+      case 'tanker': drawTanker(b.x, b.y, b.s, b.a); break;
       case 'boat': drawBoat(b.o, b.x, b.y, b.s, b.a, b.dir); break;
       case 'whale': drawWhale(b.o, b.x, b.y, b.s, b.a, b.dir); break;
       case 'poof': drawPoof(b.x, b.y, b.s); break;
@@ -1485,7 +1754,7 @@ function render(){
   drawLights();
   if (whiteout > 0){ const wc = mix3([255,255,255], [150,165,210], LIGHT.night); ctx.fillStyle = `rgba(${wc[0]|0},${wc[1]|0},${wc[2]|0},${Math.min(0.85, whiteout)})`; ctx.fillRect(0,0,W,H); }
   if (flash > 0){ ctx.fillStyle = `rgba(255,240,170,${flash*0.45})`; ctx.fillRect(0,0,W,H); }
-  drawYoke(); drawGas(); drawGear(); drawEngineBtn(); drawSkyBtn(); drawPicker(); drawHUD(); drawParts();
+  drawYoke(); drawGas(); drawGear(); drawEngineBtn(); drawFuelGauge(); drawTankBtn(); drawSkyBtn(); drawPicker(); drawHomeArrow(); drawHUD(); drawParts();
   if (fade > 0){ ctx.fillStyle = `rgba(255,255,255,${fade})`; ctx.fillRect(0,0,W,H); }
 }
 

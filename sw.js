@@ -2,7 +2,7 @@
 // Online: always fetch the newest files from GitHub (and save a copy).
 // Offline (or very slow connection): play from the saved copy.
 // Bump VERSION when you change files so old saved copies get cleared out.
-const VERSION = 'cloudhopper-v9';
+const VERSION = 'cloudhopper-v10';
 const FILES = ['./', './index.html', './manifest.json', './icon.png'];
 const TIMEOUT_MS = 3000; // after this long without an answer, use the saved copy
 
